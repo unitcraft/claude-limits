@@ -69,3 +69,6 @@ doc/tasks/
 claude-limits.instance
 claude-limits.toml.bak-python-format
 
+
+# Canopus task 331: relocated local task data.
+docs/tasks/
