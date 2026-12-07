@@ -977,7 +977,7 @@ fn serve_mode(exe str, config_override str) Io Net Time Detach -> int {
                     ro bounds = SeverityBounds.new(cfg.thresholds.warning, cfg.thresholds.critical)
                     // The ZCode store's secret, resolved once (plan 01.8): the environment
                     // is not an effect of a round, so the start hands it over.
-                    ro zsec = with Os = real_os() { zcode_store_secret() }
+                    ro zsec = with_real_disk(fn() Dirs Creds -> str => with Os = real_os() { zcode_store_secret() })
                     ro rounds = Rounds.new(cfg.folders, cfg.poll.interval_sec, bounds, TimeZone.Fixed(Offset.local()), Offset.local().to_iso(), cfg.refresh, zsec)
                     if loaded.missing {
                         say("no settings file yet, running on the defaults (${paths.config_file})")

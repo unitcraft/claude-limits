@@ -120,6 +120,10 @@ class NodeBlobTest(unittest.TestCase):
                 self.assertEqual(ref.zcode_decrypt(value, "unused", path), NODE_BLOB_PLAINTEXT)
             with mock.patch.dict(os.environ, {"ZCODE_CREDENTIAL_SECRET_FILE": str(Path(tmp) / "credential-secret")}):
                 self.assertEqual(ref.zcode_decrypt(value, "unused", path), NODE_BLOB_PLAINTEXT)
+            # The home's own file wins over a machine-wide secret: two profiles are each
+            # sealed under their own key, which one environment variable cannot name.
+            with mock.patch.dict(os.environ, {"ZCODE_CREDENTIAL_SECRET": "another profile's secret"}):
+                self.assertEqual(ref.zcode_decrypt(value, "unused", path), NODE_BLOB_PLAINTEXT)
 
     def test_future_scheme_is_refused_by_name(self):
         with self.assertRaises(ValueError) as ctx:

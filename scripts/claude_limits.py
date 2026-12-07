@@ -932,6 +932,10 @@ def zcode_v2_key(source, path):
         raise ValueError("invalid ZCode credential key source")
     secret = os.environ.get("ZCODE_CREDENTIAL_SECRET")
     secret_file = os.environ.get("ZCODE_CREDENTIAL_SECRET_FILE")
+    # The home's own file names ITS key: several homes on one machine are each
+    # sealed under their own, which one environment variable cannot say.
+    if path is not None and (own := Path(path).parent / "credential-secret").is_file():
+        secret, secret_file = None, own
     if secret and secret_file:
         raise ValueError("set only one ZCode credential secret source")
     if not secret:

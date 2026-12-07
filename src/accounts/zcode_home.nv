@@ -64,6 +64,22 @@ fn with_burn(z ZcodeLogin, pct int, reset_ms int, plan_name str, plan_ends_ms in
       burn: true, burn_pct: pct, burn_reset_ms: reset_ms,
       burn_plan_name: plan_name, burn_plan_ends_ms: plan_ends_ms, burn_span_sec: span_sec }
 
+/// The store's OWN secret: `credential-secret` beside `credentials.json`, the app's
+/// per-home form. Several homes on one machine (a profile folder per account) are
+/// each sealed under their own key, which ONE environment variable cannot name; so a
+/// home that has the file is read under it, whatever the machine-wide secret was
+/// (2026-12-07, two `enc:v2:env:` profiles side by side).
+fn secret_for(path str, secret str) Creds -> str {
+    match normalise(path).rsplit_once("/") {
+        Some((dir, _)) => {
+            ro own = Creds.read(under(dir, "credential-secret")).trim_ascii()
+            if own != "" { return own }
+            secret
+        }
+        None => secret
+    }
+}
+
 /// One value of the store, decrypted; "" counts as missing.
 fn read_value(text str, key str, secret str, path str) Creds -> Result[str, str] {
     ro fields = match Json.parse(text) {
@@ -122,18 +138,19 @@ export fn zcode_logins_at(dir str, secret str) Dirs Creds -> []ZcodeLogin {
     mut out []ZcodeLogin = []
     if !Dirs.exists(path) { return out }
     ro text = Creds.read(path)
+    ro own = secret_for(path, secret)
     // THE FIRST failure names the cause; later ones are its consequences (a jwt that
     // will not decrypt says so, not "no access token").
     mut broken = ""
-    ro jwt = match read_value(text, "zcodejwttoken", secret, path) {
+    ro jwt = match read_value(text, "zcodejwttoken", own, path) {
         Ok(s) => s
         Err(why) => { broken = why; "" }
     }
-    ro access = match read_value(text, "oauth:zai:access_token", secret, path) {
+    ro access = match read_value(text, "oauth:zai:access_token", own, path) {
         Ok(s) => s
         Err(why) => { if broken == "" { broken = why }; "" }
     }
-    ro info = match read_value(text, "oauth:zai:user_info", secret, path) {
+    ro info = match read_value(text, "oauth:zai:user_info", own, path) {
         Ok(s) => s
         Err(why) => { if broken == "" { broken = why }; "" }
     }
@@ -157,7 +174,8 @@ export fn zcode_logins_at(dir str, secret str) Dirs Creds -> []ZcodeLogin {
 /// The MCP jwt of one ZCode login, for the one caller that sends it in `Authorization`.
 export fn read_zcode_jwt(path str, secret str) Creds -> Option[Secret] {
     if path == "" { return None }
-    match read_value(Creds.read(path), "zcodejwttoken", secret, path) {
+    ro text = Creds.read(path)
+    match read_value(text, "zcodejwttoken", secret_for(path, secret), path) {
         Err(_) => None
         Ok(s) => Some(Secret.new(s))
     }
@@ -167,7 +185,8 @@ export fn read_zcode_jwt(path str, secret str) Creds -> Option[Secret] {
 /// `X-Bigmodel-Authorization` (the burn endpoint refuses the jwt alone).
 export fn read_zcode_access(path str, secret str) Creds -> Option[Secret] {
     if path == "" { return None }
-    match read_value(Creds.read(path), "oauth:zai:access_token", secret, path) {
+    ro text = Creds.read(path)
+    match read_value(text, "oauth:zai:access_token", secret_for(path, secret), path) {
         Err(_) => None
         Ok(s) => Some(Secret.new(s))
     }
@@ -195,12 +214,22 @@ fn node_platform() -> str => "freebsd"
 /// passwd database, and this falls back through `$USERNAME`/`$USER`/`unknown` -- the
 /// same string on Windows, near-certainly the same on Linux, not proven there (plan
 /// 01.8, "Шифрование").
-export fn zcode_store_secret() Os -> str {
+export fn zcode_store_secret() Os Creds -> str {
     ro custom = env("ZCODE_CREDENTIAL_SECRET")
     match custom {
         Some(s) => {
             ro trimmed = s.trim_ascii()
             if trimmed != "" { return trimmed }
+        }
+        None => {}
+    }
+    // `ZCODE_CREDENTIAL_SECRET_FILE` names the secret's file -- the app's second
+    // source, for a home that has no `credential-secret` beside its store (the file
+    // beside the store is read per home, `secret_for`, and wins over this).
+    match env("ZCODE_CREDENTIAL_SECRET_FILE") {
+        Some(file) => {
+            ro from_file = Creds.read(file).trim_ascii()
+            if from_file != "" { return from_file }
         }
         None => {}
     }
