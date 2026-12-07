@@ -180,13 +180,16 @@ Windows (Linux cannot link the database yet -- see below):
    ```
 
 4. `./nova.sh build src/claude_limits.nv -o target/claude-limits.exe` -- about two
-   minutes the first time (the runtime libraries are built once), under a minute
-   after. Warnings from the dependencies (`[new-then-cap]` in nova-compress) are
+   minutes. Warnings from the dependencies (`[new-then-cap]` in nova-compress) are
    expected.
 
 `./nova.sh` runs a copy of the compiler (in `target/nova-bin/`), never the binary in
-the `nova` checkout, so a rebuild of the compiler is never blocked by a build here.
-The CI workflow (`.github/workflows/ci.yml`) is the same recipe, step by step.
+the release folder, and compiles per module (`NOVA_MULTI_TU=1`). The compiler version,
+its download URL and SHA-256 live in one place, `scripts/nova_run.py` (`ORACLE`);
+`python scripts/nova_run.py --release` prints the last two. To build with a
+development tree of the compiler instead, set `NOVA_MAIN_REPO` to its root (the
+directory holding `nova-cli/`). The CI workflow (`.github/workflows/ci.yml`) is the
+same recipe, step by step.
 
 ## Run
 
