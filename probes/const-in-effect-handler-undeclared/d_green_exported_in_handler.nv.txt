@@ -1,0 +1,18 @@
+// D: the same handler, the constant EXPORTED -- passes, for the wrong reason:
+// an exported constant's C name is the bare name (probes/exported-const-loses-module-prefix).
+module main
+
+export const K = 7
+
+type Probe effect {
+    ask() -> int
+}
+
+fn main() Io -> () {
+    ro got = with Probe = effect Probe {
+        ask() -> int { K }
+    } {
+        Probe.ask()
+    }
+    println("${got}")
+}

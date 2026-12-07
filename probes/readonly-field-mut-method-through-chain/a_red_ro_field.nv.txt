@@ -1,0 +1,18 @@
+// A: THE RED ONE, and deliberately so: a `ro` field is a full freeze (D175), and
+// nova-polaris 0.2.4 calls a mut-method through one (auth.nv:352, openapi.nv:117,
+// server.nv:496 -- over http 0.2).
+module main
+
+type Jar value {
+    ro names []int
+}
+
+export fn Jar mut @put(n int) -> () {
+    @names.push(n)
+}
+
+fn main() Io -> () {
+    mut j = Jar { names: [] }
+    j.put(3)
+    println("len ${j.names.len()}")
+}
