@@ -69,18 +69,29 @@ class PrimitiveVectorTest(unittest.TestCase):
 
 
 class RowsTest(unittest.TestCase):
-    def test_fixture_rows_are_the_two_packages(self):
+    def test_fixture_rows_are_the_three_pools(self):
         usage = json.loads((ref.REPO_ROOT / "fixtures" / "usage" / "qoder.json")
                            .read_text(encoding="utf-8"))
         rows = list(ref.qoder_rows_of(usage))
-        self.assertEqual([r[0] for r in rows], ["month (plan)", "month (add-on)"])
-        plan, addon = rows
+        self.assertEqual([r[0] for r in rows],
+                         ["month (plan)", "month (add-on)", "month (SOTA Exclusive Credits)"])
+        plan, addon, sota = rows
         self.assertAlmostEqual(plan[1], 0.0)
         self.assertAlmostEqual(addon[1], 83.0)
+        self.assertAlmostEqual(sota[1], 0.0)
         self.assertIsNone(plan[2])
         self.assertIn("(", plan[3])   # "when (time left)" shape of every row
         self.assertEqual(plan[4], 1797696000)
         self.assertEqual(addon[4], 1797696000)
+        # The campaign grant ends on its own date, not the plan's.
+        self.assertEqual(sota[4], 1795276739)
+
+    def test_a_grant_without_a_title_falls_back_to_its_name(self):
+        rows = list(ref.qoder_rows_of({"dedicatedResourcePackages": [
+            {"name": "campaign-x", "total": 10, "used": 5, "expiresAt": 1793462400000}]}))
+        self.assertEqual(rows[0][0], "month (campaign-x)")
+        self.assertAlmostEqual(rows[0][1], 50.0)
+        self.assertEqual(rows[0][4], 1793462400)
 
     def test_a_package_without_percentage_reads_used_over_total(self):
         rows = list(ref.qoder_rows_of({"expiresAt": 1793462400000,
@@ -115,6 +126,7 @@ class SeriesTest(unittest.TestCase):
     def test_package_rows_get_their_own_series_and_the_month_class(self):
         self.assertEqual(ref.kind_class_of("month (plan)"), "monthly")
         self.assertEqual(ref.kind_class_of("month (add-on)"), "monthly")
+        self.assertEqual(ref.kind_class_of("month (SOTA Exclusive Credits)"), "monthly")
         self.assertEqual(ref.kind_class_of("quota"), "monthly")
         mark = datetime.fromtimestamp(1793400000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         history = {}

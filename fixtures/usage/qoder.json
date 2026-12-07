@@ -1,5 +1,5 @@
 {
-  "_comment": "Qoder usage reply, GET openapi.qoder.sh/api/v2/quota/usage (task 035). The live wire, measured 2026-11-18: a FLAT camelCase object, no envelope; totalUsagePercentage and the package percentage fields are FRACTIONS 0..1, expiresAt is epoch MILLISECONDS. One row per package since 2026-11-18 (the owner's correction): userQuota -> 'month (plan)', addOnQuota -> 'month (add-on)'; the summed totalUsagePercentage (332 of 20400) is only the fallback for a reply without packages. dedicatedResourcePackages is absent -- not read. Synthetic values; no personal data. Only read by the reference tool in --offline mode when a Qoder login is present.",
+  "_comment": "Qoder usage reply, GET openapi.qoder.sh/api/v2/quota/usage (task 035). The live wire, measured 2026-11-18: a FLAT camelCase object, no envelope; totalUsagePercentage and the package percentage fields are FRACTIONS 0..1, expiresAt is epoch MILLISECONDS. One row per package since 2026-11-18 (the owner's correction): userQuota -> 'month (plan)', addOnQuota -> 'month (add-on)', each dedicatedResourcePackages entry -> 'month (<displayLabels title>)' with its own expiresAt (the SOTA Exclusive Credits grant). The summed totalUsagePercentage is only the fallback for a reply without packages. Synthetic values; no personal data. Only read by the reference tool in --offline mode when a Qoder login is present.",
   "userId": "0192f3a4-0000-7000-8000-0000000000c1",
   "userType": "personal_ultra",
   "usageType": "credits",
@@ -23,5 +23,24 @@
     "unit": "credits",
     "detailUrl": "https://qoder.com/account/usage"
   },
+  "dedicatedResourcePackages": [
+    {
+      "id": "0192f3a4-0000-7000-8000-0000000000d1",
+      "name": "campaign-fixture-001",
+      "description": "growth-campaign:campaign-fixture-001:grant",
+      "total": 10000.0,
+      "used": 0.0,
+      "remaining": 10000.0,
+      "percentage": 0.0,
+      "unit": "credits",
+      "expiresAt": 1795276739000,
+      "available": true,
+      "status": "QUOTA_DETAIL_STATUS_ACTIVE",
+      "displayLabels": [
+        {"dimension": "description", "value": "sota model series description"},
+        {"dimension": "title", "value": "sota model series", "valueI18n": {"en-US": "SOTA Exclusive Credits"}}
+      ]
+    }
+  ],
   "isPlanQuotaProrated": false
 }

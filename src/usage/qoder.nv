@@ -22,11 +22,16 @@
 // account that row read 2%, while Qoder's own "My usage" shows Plan Credits
 // 0/20000 (0%) and Add-on Credits 332/400 (83%). `totalUsagePercentage` is the
 // SUM over both pools (332 of 20400), so it hid the package that is nearly
-// spent and the forecast extrapolated the sum to absurdity. `userQuota` and
-// `addOnQuota` therefore become rows of the month kind with models `plan` and
-// `add-on` (two series in history, like Kimi's month total and its code share);
-// `dedicatedResourcePackages` stay unread. A reply that names no package falls
-// back to the old single `totalUsagePercentage` row. The reset is `expiresAt`.
+// spent and the forecast extrapolated the sum to absurdity.
+//
+// THE THREE POOLS, measured live 2026-11-18: `userQuota` is the PURCHASED plan,
+// `addOnQuota` a top-up, and `dedicatedResourcePackages` the campaign grants --
+// each with its own expiry and a human title in `displayLabels` ("SOTA Exclusive
+// Credits"). All become month rows with models `plan`, `add-on` and the package
+// title. The purchases and grants are BONUS pools (`Window.bonus`): their own row
+// is coloured, but they never raise the account's plaque or the global worst --
+// the purchased plan is the limit (owner, 2026-11-18). A reply that names no
+// package falls back to the old single `totalUsagePercentage` row.
 // `isQuotaExceeded` is not read: a used-up quota already reads 100.
 //
 // The percent is rounded AT PARSE, half to even (`round_percent`), where every
@@ -116,21 +121,75 @@ fn fraction_of(pkg JsonValue) -> Option[f64] {
     Some(used / total)
 }
 
-/// One credit package: `userQuota` is the plan's own credits, `addOnQuota` the
-/// top-up pool Qoder spends first. Both are month windows ending at `expiresAt`.
-fn package_window(root JsonValue, key str, model str) -> Option[Window] {
-    ro pkg = member(root, key)?
+/// One credit package: its share, its own reset (a campaign grant expires on its
+/// own date), and whether it is a bonus pool.
+fn window_of(pkg JsonValue, model str, reset_ms int, bonus bool) -> Option[Window] {
     if pkg.object().is_none() { return None }
     ro fraction = fraction_of(pkg)?
-    Some(Window.new("monthly", model, round_percent((fraction * 10000.0) as int), moment_ms(num_in(root, "expiresAt")), ""))
+    ro percent = round_percent((fraction * 10000.0) as int)
+    Some(if bonus {
+        Window.new("monthly", model, percent, reset_ms, "").as_bonus()
+    } else {
+        Window.new("monthly", model, percent, reset_ms, "")
+    })
 }
 
-/// The package rows in Qoder's own order (plan, then add-on); the combined
-/// `totalUsagePercentage` only when the reply names no package at all.
+/// `userQuota` / `addOnQuota`, both ending at the reply's `expiresAt`.
+fn package_window(root JsonValue, key str, model str, bonus bool) -> Option[Window] {
+    ro pkg = member(root, key)?
+    window_of(pkg, model, moment_ms(num_in(root, "expiresAt")), bonus)
+}
+
+/// A label's human text: `valueI18n["en-US"]` when present (the live wire carries
+/// "SOTA Exclusive Credits" there and a slug in `value`), else `value`.
+fn label_text(label JsonValue) -> str {
+    if Some(i18n) = member(label, "valueI18n") {
+        ro en = str_in(i18n, "en-US").trim_ascii()
+        if en != "" { return en }
+    }
+    str_in(label, "value").trim_ascii()
+}
+
+/// A campaign package's human name: the `title` label, then the raw `name`.
+fn title_of(pkg JsonValue) -> str {
+    if Some(v) = member(pkg, "displayLabels") {
+        if Some(labels) = v.array() {
+            for label in labels {
+                if str_in(label, "dimension") == "title" {
+                    ro t = label_text(label)
+                    if t != "" { return t }
+                }
+            }
+        }
+    }
+    ro name = str_in(pkg, "name").trim_ascii()
+    if name != "" { return name }
+    "package"
+}
+
+/// The campaign grants (`dedicatedResourcePackages`), each a bonus month row with
+/// its own expiry -- Qoder's "SOTA Exclusive Credits" is one of these.
+fn dedicated_windows(root JsonValue) -> []Window {
+    mut out []Window = []
+    if Some(v) = member(root, "dedicatedResourcePackages") {
+        if Some(packages) = v.array() {
+            for pkg in packages {
+                ro ms = num_in(pkg, "expiresAt")
+                ro reset_ms = if ms > 0 { moment_ms(ms) } else { moment_ms(num_in(root, "expiresAt")) }
+                if Some(w) = window_of(pkg, title_of(pkg), reset_ms, true) { out.push(w) }
+            }
+        }
+    }
+    out
+}
+
+/// The package rows in Qoder's own order (plan, add-on, then the campaign grants);
+/// the combined `totalUsagePercentage` only when the reply names no package at all.
 fn quota_windows(root JsonValue) -> []Window {
     mut out []Window = []
-    if Some(w) = package_window(root, "userQuota", "plan") { out.push(w) }
-    if Some(w) = package_window(root, "addOnQuota", "add-on") { out.push(w) }
+    if Some(w) = package_window(root, "userQuota", "plan", false) { out.push(w) }
+    if Some(w) = package_window(root, "addOnQuota", "add-on", true) { out.push(w) }
+    for w in dedicated_windows(root) { out.push(w) }
     if out.len() == 0 {
         match quota_window(root) {
             Some(w) => out.push(w)

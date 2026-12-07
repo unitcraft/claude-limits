@@ -34,8 +34,10 @@ Each card is one account; each row is one limit window.
 The `session 5h` row is the five-hour window, `all 7d` the weekly window over all
 models, `Opus 7d` a weekly window for one model, `month` the monthly window of Kimi Code
 and of a free Codex plan, `plan usage` the burn window of a ZCode plan,
-`month (plan)` / `month (add-on)` the two credit pools of a Qoder plan (`quota`
-is the summed fallback when Qoder names no pools).
+the two credit pools of a Qoder plan (`month (plan)`, `month (add-on)`), its
+campaign grants (`month (<title>)`, e.g. `month (SOTA Exclusive Credits)`), and
+`quota` the summed fallback when Qoder names no pools. A bonus pool (top-up or
+grant) colours its own row but never the account's plaque.
 
 ## Why
 
@@ -373,10 +375,13 @@ base64 over AES-128-CBC, keyed by the first 16 characters of
 `.auth/machine_id` -- the scheme taken off Qoder CLI's own WASM module. The
 script decrypts the store in memory and never writes it; no refresh token
 exists in the store, so a rejected login is reported with advice to start
-Qoder once. Two `month (plan)` / `month (add-on)` rows -- the plan's own credits
-and the top-up pool Qoder spends first, the way Qoder's "My usage" shows them --
-and a plan line (name and end date) are shown. A reply that names no pool falls
-back to one `quota` row carrying Qoder's summed percentage.
+Qoder once. Three kinds of rows appear the way Qoder's "My usage" shows them:
+`month (plan)` (the purchased credits), `month (add-on)` (a top-up) and one
+`month (<title>)` per campaign grant (`month (SOTA Exclusive Credits)`), each
+with its own expiry. Top-ups and grants are bonus pools: their own row is
+coloured, but they never raise the account plaque -- the purchased plan is the
+limit. A reply that names no pool falls back to one `quota` row carrying Qoder's
+summed percentage. A plan line (name and end date) is shown too.
 
 A path with non-ASCII characters (a Cyrillic user name, say) works since the Nova
 runtime reads the command line and the environment as UTF-8 (nova `2488a47be`; the

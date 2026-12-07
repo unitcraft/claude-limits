@@ -62,6 +62,18 @@ test "at_100 and locked are different questions" {
     assert(locked([lock]))
 }
 
+test "a spent bonus pool never raises the account or the worst severity" {
+    ro th = SeverityBounds.new(70, 90)
+    ro spent = Window.new("monthly", "add-on", 100, 0, "").as_bonus()
+    ro locked_bonus = Window.new("monthly", "add-on", 100, 0, "spent").as_bonus()
+    assert(!at_100([spent]))
+    assert(!locked([locked_bonus]))
+    assert(worst([spent], th).to_str() == "normal")
+    // The purchased plan still decides.
+    assert(at_100([spent, win("monthly", 100)]))
+    assert(worst([spent, win("monthly", 95)], th).to_str() == "critical")
+}
+
 test "worst takes the worst window, not the first or the last" {
     ro th = SeverityBounds.new(70, 90)
     assert(worst([win("session", 5), win("weekly_all", 95), win("weekly_scoped", 10)], th).to_str() == "critical")

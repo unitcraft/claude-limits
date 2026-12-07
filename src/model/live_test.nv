@@ -106,6 +106,31 @@ test "a lock is critical at any percent; plain 100 is at_100 and not locked" {
     assert(!v.accounts[1].locked)
 }
 
+test "monthly rows keep the endpoint's order: plan, add-on, campaign" {
+    ro reset = NOW_MS + 30 * 24 * HOUR_MS
+    ro got = in_row_order([
+        Window.new("monthly", "plan", 1, reset, ""),
+        Window.new("monthly", "add-on", 100, reset, "").as_bonus(),
+        Window.new("monthly", "SOTA Exclusive Credits", 0, reset, "").as_bonus(),
+    ])
+    assert(same("0", "plan", got[0].model))
+    assert(same("1", "add-on", got[1].model))
+    assert(same("2", "SOTA Exclusive Credits", got[2].model))
+}
+
+test "a spent bonus pool leaves the account plaque and the worst row alone" {
+    ro reset = NOW_MS + 30 * 24 * HOUR_MS
+    ro bonus = Window.new("monthly", "add-on", 100, reset, "").as_bonus()
+    ro plan = Window.new("monthly", "plan", 1, reset, "")
+    ro v = body_of([acct("q1", AccountState.Ok, "", [plan, bonus])])
+    assert(!v.accounts[0].at_100)
+    assert(!v.accounts[0].locked)
+    match v.worst {
+        Some(w) => assert(w.kind == "monthly" && w.percent == 1)
+        None => panic("no worst row")
+    }
+}
+
 test "worst: the highest severity wins, then the highest percent" {
     ro v = body_of([
         acct("a1", AccountState.Ok, "", [Window.new("weekly_all", "", 75, 0, "")]),

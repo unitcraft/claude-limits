@@ -1327,43 +1327,90 @@ def qoder_base_url():
     return base or QODER_BASE_URL
 
 
+def _qoder_reset_epoch(ms):
+    """Epoch seconds from the wire's ms; None when it is not a moment. Epoch ms
+    sits above 1e11 until the year 5138, seconds below it."""
+    if isinstance(ms, (int, float)) and ms > 0:
+        return int(ms / 1000) if ms > 100_000_000_000 else int(ms)
+    return None
+
+
+def _qoder_fraction(pkg):
+    """A package's share 0..1: the wire's `percentage`, else used/total."""
+    pct = pkg.get("percentage")
+    if isinstance(pct, (int, float)):
+        return float(pct)
+    used, total = pkg.get("used"), pkg.get("total")
+    if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+        return used / total
+    return None
+
+
+def _qoder_title(pkg):
+    """A campaign package's human name: the `title` label's en-US text (the live
+    wire carries "SOTA Exclusive Credits" in valueI18n and a slug in value),
+    else the raw `name`."""
+    def text(label):
+        i18n = label.get("valueI18n")
+        if isinstance(i18n, dict):
+            en = i18n.get("en-US")
+            if isinstance(en, str) and en.strip():
+                return en.strip()
+        value = label.get("value")
+        return value.strip() if isinstance(value, str) else ""
+    for label in pkg.get("displayLabels") or []:
+        if isinstance(label, dict) and label.get("dimension") == "title":
+            name = text(label)
+            if name:
+                return name
+    name = pkg.get("name")
+    return name.strip() if isinstance(name, str) and name.strip() else "package"
+
+
 def qoder_rows_of(usage):
     """One row per PACKAGE (owner's correction, 2026-11-18): Qoder's own
-    "My usage" shows Plan Credits and Add-on Credits separately, while
-    `totalUsagePercentage` is the sum over both pools (332 of 20400 reads
-    0.02) -- it hid an 83%-spent add-on. `userQuota` and `addOnQuota` therefore
-    yield the rows "month (plan)" and "month (add-on)" (a fraction 0..1 each,
-    the inner `percentage`, else used/total) against the plan's month; the
-    models keep two forecast series, like Kimi's month total and its code
+    "My usage" shows Plan Credits, Add-on Credits and the campaign grants
+    separately, while `totalUsagePercentage` is the sum over the pools -- it hid
+    an 83%-spent add-on. `userQuota` -> "month (plan)", `addOnQuota` ->
+    "month (add-on)", each `dedicatedResourcePackages` entry ->
+    "month (<title>)" with its OWN expiry (a grant ends on its own date). The
+    models keep separate forecast series, like Kimi's month total and its code
     share. A reply that names no package falls back to the old single "quota"
-    row from totalUsagePercentage. reset = expiresAt (epoch ms). A reply whose
-    code is not 0 is an error shape, not a usage shape: no rows."""
+    row from totalUsagePercentage. A reply whose code is not 0 is an error
+    shape, not a usage shape: no rows."""
     if not isinstance(usage, dict) or usage.get("code", 0) != 0:
         return
-    reset_ms = usage.get("expiresAt")
-    reset = None
-    if isinstance(reset_ms, (int, float)) and reset_ms > 0:
-        # Epoch ms on the wire; a seconds value sits below 1e11 until 5138.
-        reset = int(reset_ms / 1000) if reset_ms > 100_000_000_000 else int(reset_ms)
-    iso = datetime.fromtimestamp(reset, timezone.utc).isoformat() if reset else None
+    reset = _qoder_reset_epoch(usage.get("expiresAt"))
+
+    def row(kind, pkg, epoch):
+        pct = _qoder_fraction(pkg)
+        if pct is None:
+            return None
+        iso = datetime.fromtimestamp(epoch, timezone.utc).isoformat() if epoch else None
+        return (kind, pct * 100.0, None, local_time(iso), epoch)
+
     found = False
     for key, kind in (("userQuota", "month (plan)"), ("addOnQuota", "month (add-on)")):
         pkg = usage.get(key)
+        if isinstance(pkg, dict):
+            r = row(kind, pkg, reset)
+            if r is not None:
+                found = True
+                yield r
+    for pkg in usage.get("dedicatedResourcePackages") or []:
         if not isinstance(pkg, dict):
             continue
-        pct = pkg.get("percentage")
-        if not isinstance(pct, (int, float)):
-            used, total = pkg.get("used"), pkg.get("total")
-            if not (isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0):
-                continue
-            pct = used / total
-        found = True
-        yield (kind, float(pct) * 100.0, None, local_time(iso), reset)
+        epoch = _qoder_reset_epoch(pkg.get("expiresAt"))
+        r = row(f"month ({_qoder_title(pkg)})", pkg, epoch if epoch is not None else reset)
+        if r is not None:
+            found = True
+            yield r
     if found:
         return
     pct = usage.get("totalUsagePercentage")
     if not isinstance(pct, (int, float)):
         return
+    iso = datetime.fromtimestamp(reset, timezone.utc).isoformat() if reset else None
     yield ("quota", float(pct) * 100.0, None, local_time(iso), reset)
 
 
