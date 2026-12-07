@@ -352,13 +352,13 @@ class LoginTokenTest(unittest.TestCase):
         self.assertFalse(ref.zcode_is_login_token("a.!!!.c"))
 
     def test_the_plans_own_token_is_sent_as_it_is(self):
-        login = {"name": "a@x.org", "access": jwt_of({"api_key": "k"})}
+        login = {"name": "a@example.com", "access": jwt_of({"api_key": "k"})}
         with mock.patch.object(ref.urllib.request, "urlopen") as open_url:
             self.assertEqual(ref.zcode_bearer(login), login["access"])
             open_url.assert_not_called()
 
     def test_the_login_token_is_exchanged_once_per_login_token(self):
-        login = {"name": "a@x.org", "access": jwt_of({"iss": "user-service"})}
+        login = {"name": "a@example.com", "access": jwt_of({"iss": "user-service"})}
         project = jwt_of({"api_key": "k"})
         reply = mock.MagicMock()
         reply.read.return_value = json.dumps({"data": {"access_token": project, "expires_in": 15552000}}).encode()
@@ -378,7 +378,7 @@ class LoginTokenTest(unittest.TestCase):
         self.assertEqual(len(ref._zcode_project_tokens), 2)
 
     def test_a_reply_without_a_token_is_refused(self):
-        login = {"name": "a@x.org", "access": jwt_of({"iss": "user-service"})}
+        login = {"name": "a@example.com", "access": jwt_of({"iss": "user-service"})}
         reply = mock.MagicMock()
         reply.read.return_value = json.dumps({"code": 500, "msg": "Z.ai user information is invalid",
                                               "data": None, "success": False}).encode()
