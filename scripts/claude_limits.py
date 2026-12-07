@@ -1522,8 +1522,28 @@ def kinded(items):
     return out
 
 
+def foldered(items):
+    """The settings file's `[[folders]]` -> the same (path, kind, children) triples
+    `kinded` gives. The Nova server reads this table (`src/config.nv`), and the two
+    implementations are meant to see the same accounts: until 2026-12-08 the script
+    ignored it, so a profile added in the settings appeared on the page and not in
+    the terminal. A folder carries no kind -- the layout is told by content, as the
+    server does (`auto`)."""
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            sys.exit(f"cannot read folders entry {item!r}; use [[folders]] with path = \"...\"")
+        if set(item) - {"path"}:
+            sys.exit(f"folders entry {item!r} has unknown keys "
+                     f"{sorted(set(item) - {'path'})}; the table takes path only "
+                     "(a kind belongs to accounts: { dir, kind })")
+        out.append((item["path"], "auto", False))
+    return out
+
+
 def dirs_from(args, config):
-    """(dir, kind) pairs from the command line or the config file."""
+    """(dir, kind) pairs from the command line or the config file. Both tables of the
+    settings are read: `accounts` (a kind per entry) and `[[folders]]` (by content)."""
     if args.parent:
         return dedupe((d, "auto") for d in children_of(args.parent))
     if args.dirs:
@@ -1531,6 +1551,8 @@ def dirs_from(args, config):
     entries = []
     for path, kind, children in kinded(config.get("accounts") or []):
         entries += [(d, kind) for d in children_of(path)] if children else [(path, kind)]
+    for path, kind, _children in foldered(config.get("folders") or []):
+        entries.append((path, kind))
     if not entries:
         entries = [(d, "auto") for d in env_dirs()]
     return dedupe(entries)

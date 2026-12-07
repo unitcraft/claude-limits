@@ -401,7 +401,9 @@ accounts = [{ dir = "~/.claude", kind = "claude" },                 # individual
 `kind` is mandatory: `claude` looks for `.credentials.json`, `kimi` for
 `credentials/*.json`, `codex` for `auth.json`, `zcode` for
 `v2/credentials.json`, `qoder` for `.qoder-app-status.json`, `auto` accepts
-any of them.
+any of them. The script also reads the server's `[[folders]]` table from the same file
+(2026-12-08): each folder is taken as `auto`, after the `accounts` entries, so a folder
+added on the page's settings appears in the terminal too.
 Without a config file the tool falls back to `~/.claude`, `CLAUDE_CONFIG_DIR`,
 `~/.kimi-code` (`KIMI_CODE_HOME`), `~/.codex` (`CODEX_HOME`), `~/.zcode`
 (`ZCODE_HOME`) and `~/.qoder` (`QODER_HOME`).
