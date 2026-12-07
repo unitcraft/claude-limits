@@ -162,14 +162,12 @@ page, check the sum (`sha256sum -c SHA256SUMS.txt`), unpack, run `claude-limits.
 **From source:** the tool is built with the [Nova](https://nv-lang.org) toolchain. On
 Windows (Linux cannot link the database yet -- see below):
 
-Keep the three checkouts side by side -- `nova/`, `nova-duckdb/` and this
-repository in one parent directory; `./nova.sh` finds the compiler there. Elsewhere,
-set `NOVA_MAIN_REPO` to the root of the nova checkout (the directory holding
-`nova-cli/`), and give `nova.override.toml` an absolute path.
-
-1. Build the `nova` compiler (Rust 1.85+) from `nv-lang/nova` at the commit named
-   by `NOVA_REF` in `.github/workflows/ci.yml` or newer (`cd nova/nova-cli && cargo
-   build --release`), and Boehm GC (`vcpkg install bdwgc:x64-windows-static`).
+1. Unpack the `nova-oracle-<version>-windows-x86_64.zip` release of the compiler
+   ([releases](https://github.com/nv-lang/nova/releases); 0.1.13 is the version this
+   repository builds with) beside this repository, as `nova-oracle-<version>/`. The
+   folder `nova-oracle-0.1.13/` next to this one is where `./nova.sh` looks; elsewhere
+   set `NOVA_RELEASE_DIR` to the unpacked folder. A C compiler is needed (MSVC, or
+   clang through `--toolchain`).
 2. Build the database library once: check out `nv-lang/nova-duckdb` at `v0.2.2`
    with submodules and run `scripts/build-duckdb.ps1` (40-60 minutes the first
    time; Visual Studio 2022 and LLVM are needed).

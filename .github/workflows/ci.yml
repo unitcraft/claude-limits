@@ -7,10 +7,10 @@
 # is always red is read by nobody. It is added when the compiler learns C++.
 #
 # WHAT IS PINNED, AND WHY BY HAND:
-#   * nova at a FULL commit hash (a short one is read as a branch name by
-#     actions/checkout -- the first run failed on it), not `main`: the compiler moves several times a day, and a CI
-#     that goes red because somebody else merged is a CI people learn to ignore. Bump
-#     NOVA_REF deliberately, with a green local run on the new commit.
+#   * the compiler is a RELEASE, `nova-oracle-<version>` (owner's word 2026-12-07), not
+#     a commit built here: the same binary locally and in CI, and `NOVA_MULTI_TU=1` for
+#     both -- `scripts/nova_run.py` is the one home of the version, the download URL and
+#     the SHA-256. Bump ORACLE there, deliberately, with a green local run.
 #   * nova-duckdb at its tag: the package is pulled by tag, but the tag carries SOURCE,
 #     and the static libraries are built here (cached) -- the resolver's copy would
 #     have none. `nova.override.toml` points `duckdb` at that checkout.
@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
 
 env:
-  NOVA_REF: 5cdd2bc504ba599cea589590d37fb7339ec56370
+  NOVA_RELEASE_DIR: ${{ github.workspace }}/nova-oracle
   DUCKDB_TAG: v0.2.2
 
 jobs:
@@ -43,15 +43,18 @@ jobs:
         with:
           path: pkg
 
-      - name: Checkout nova (compiler, runtime, std)
-        uses: actions/checkout@v4
-        with:
-          repository: nv-lang/nova
-          ref: ${{ env.NOVA_REF }}
-          path: nova
-          # libuv (mandatory for the runtime), gc and libatomic_ops are submodules: the
-          # third run stopped at "libuv submodule not initialized" without them.
-          submodules: recursive
+      # The wrapper is ASKED for the URL and the SHA-256 rather than a second copy of
+      # them living here: the two would drift at the first bump. The archive is checked
+      # against the sum before anything from it runs.
+      - name: The nova compiler (release)
+        run: |
+          IFS=$'\t' read -r url sha < <(python pkg/scripts/nova_run.py --release)
+          echo "$url"
+          curl -fsSL -o nova.zip "$url"
+          echo "$sha *nova.zip" | sha256sum -c -
+          unzip -q nova.zip
+          mv nova-oracle-*-windows-x86_64 "$NOVA_RELEASE_DIR"
+          "$NOVA_RELEASE_DIR/nova.exe" --version
 
       - name: Checkout nova-duckdb (source; the libraries are built below)
         uses: actions/checkout@v4
@@ -60,39 +63,6 @@ jobs:
           ref: ${{ env.DUCKDB_TAG }}
           path: nova-duckdb
           submodules: recursive
-
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache the nova build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: nova/nova-cli -> target
-          cache-on-failure: true
-
-      - name: Build nova
-        working-directory: nova/nova-cli
-        run: cargo build --release
-
-      # Boehm GC for the runtime. bdwgc only -- nova's own vcpkg manifest also pulls z3,
-      # which the package does not use and which takes the better part of an hour.
-      - name: Restore Boehm GC
-        id: gc
-        uses: actions/cache/restore@v4
-        with:
-          path: C:/vcpkg/installed/x64-windows-static
-          key: bdwgc-x64-windows-static-v1
-
-      - name: Install Boehm GC
-        if: steps.gc.outputs.cache-hit != 'true'
-        run: vcpkg install bdwgc:x64-windows-static
-
-      - name: Save Boehm GC
-        if: steps.gc.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: C:/vcpkg/installed/x64-windows-static
-          key: bdwgc-x64-windows-static-v1
 
       - name: The DuckDB submodule commit (the cache key)
         id: duck
@@ -135,12 +105,6 @@ jobs:
           # fourth run lost tick_test to 0xC0000005 that does not reproduce locally
           # (0 of 12), and without this the log said only the exit code.
           NOVA_DIAG_SEGV: "1"
-          NOVA_RT_DIR: ${{ github.workspace }}/nova/compiler-codegen/nova_rt
-          NOVA_CG_INCLUDE: ${{ github.workspace }}/nova/compiler-codegen
-          NOVA_STD_PATH: ${{ github.workspace }}/nova/std/src
-          NOVA_GC_LIB_DIR: C:/vcpkg/installed/x64-windows-static/lib
-          NOVA_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-          NOVA_GC_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
         run: |
           # `+e`: GitHub runs bash with -e, and `nova test` exits 1 on the known failure
           # -- the first run stopped HERE, before the verdict below could read it.
@@ -149,14 +113,14 @@ jobs:
           # it -- registry 221.1 #1612: twice a hang was killed with no evidence at all.
           python scripts/ci-hang-watch.py > hang.out 2>&1 &
           watch_pid=$!
-          "$GITHUB_WORKSPACE/nova/nova-cli/target/release/nova.exe" test src --timeout 900 > test.out 2>&1
+          python scripts/nova_run.py test src --timeout 900 > test.out 2>&1
           echo "nova test exited $?"
           kill "$watch_pid" 2>/dev/null
           cat hang.out
           tail -40 test.out
           # The exit code is not the verdict: a known compiler defect, while one stands, is
           # named in the script with the text it must fail with -- see its header. None
-          # stands since NOVA_REF 0dfec1135 (#1579 closed by the #1616 fix).
+          # stands since the compiler commit 0dfec1135 (#1579 closed by the #1616 fix).
           python scripts/ci-test-verdict.py test.out
 
       # -O0 does not expose Nova #1857; keep the real-Fs/GC regression optimized.
@@ -164,13 +128,7 @@ jobs:
         working-directory: pkg
         env:
           NOVA_DIAG_SEGV: "1"
-          NOVA_RT_DIR: ${{ github.workspace }}/nova/compiler-codegen/nova_rt
-          NOVA_CG_INCLUDE: ${{ github.workspace }}/nova/compiler-codegen
-          NOVA_STD_PATH: ${{ github.workspace }}/nova/std/src
-          NOVA_GC_LIB_DIR: C:/vcpkg/installed/x64-windows-static/lib
-          NOVA_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-          NOVA_GC_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-        run: '"$GITHUB_WORKSPACE/nova/nova-cli/target/release/nova.exe" test src/storage/applog_test.nv --mode release'
+        run: python scripts/nova_run.py test src/storage/applog_test.nv --mode release
 
       - name: Offline forecast and smoke regressions
         working-directory: pkg
@@ -181,14 +139,7 @@ jobs:
 
       - name: Build the release binary
         working-directory: pkg
-        env:
-          NOVA_RT_DIR: ${{ github.workspace }}/nova/compiler-codegen/nova_rt
-          NOVA_CG_INCLUDE: ${{ github.workspace }}/nova/compiler-codegen
-          NOVA_STD_PATH: ${{ github.workspace }}/nova/std/src
-          NOVA_GC_LIB_DIR: C:/vcpkg/installed/x64-windows-static/lib
-          NOVA_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-          NOVA_GC_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-        run: '"$GITHUB_WORKSPACE/nova/nova-cli/target/release/nova.exe" build --mode release src/claude_limits.nv -o target/claude-limits.exe'
+        run: python scripts/nova_run.py build --mode release src/claude_limits.nv -o target/claude-limits.exe
 
       - name: Smoke of --serve (no network, no real credentials)
         working-directory: pkg
