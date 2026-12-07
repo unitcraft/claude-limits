@@ -157,11 +157,18 @@ export fn older_number(base_name str, entry str) -> int {
     n
 }
 
+/// The name after the last separator -- `dir_of` spells a bare name's directory `.`,
+/// so the length of the directory is no measure of where the name starts.
 fn file_name(path str, windows bool) -> str {
-    ro dir = dir_of(path, windows)
-    if dir == path { return path }
-    ro cut = dir.byte_len() + 1
-    path.split_at(cut).1
+    ro after_slash = match path.rsplit_once("/") {
+        Some((_, tail)) => tail
+        None => path
+    }
+    if !windows { return after_slash }
+    match after_slash.rsplit_once("\\") {
+        Some((_, tail)) => tail
+        None => after_slash
+    }
 }
 
 /// Shift the files by one and delete what falls out of `KEEP_FILES`, including files

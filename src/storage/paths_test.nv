@@ -179,12 +179,26 @@ test "join uses the platform separator and eats a trailing one" {
     assert(join("/a", "", false) == "/a")
 }
 
-test "dir_of takes the last separator, and leaves a bare name alone" {
+test "dir_of takes the last separator, and a bare name sits in the working directory" {
     assert(dir_of("/etc/cl/custom.toml", false) == "/etc/cl")
     assert(dir_of("C:\\etc\\cl\\custom.toml", true) == "C:\\etc\\cl")
-    assert(dir_of("custom.toml", false) == "custom.toml")
+    // Not the name itself: the key and the instance id are built as `<dir>/<file>`,
+    // and `<custom.toml>/claude-limits.instance` cannot be written (2026-12-07).
+    assert(dir_of("custom.toml", false) == ".")
+    assert(dir_of("custom.toml", true) == ".")
+    // An empty head over a separator is the root.
+    assert(dir_of("/custom.toml", false) == "/")
     // A backslash is an ordinary character on POSIX, not a separator.
-    assert(dir_of("we\\ird.toml", false) == "we\\ird.toml")
+    assert(dir_of("we\\ird.toml", false) == ".")
+}
+
+test "a bare --config keeps its key and instance beside it, in the working directory" {
+    mut i = nix_input()
+    i.config_override = "claude-limits.toml"
+    ro p = resolve(i)
+    assert(p.config_file == "claude-limits.toml")
+    assert(p.key_file == "./claude-limits.key")
+    assert(p.instance_file == "./claude-limits.instance")
 }
 
 test "the subdirectories of the data directory follow it" {
