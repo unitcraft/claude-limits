@@ -331,6 +331,96 @@ class PlanTest(unittest.TestCase):
         self.assertIsNone(ref.zcode_plan_line({"name": "  "}))
 
 
+def jwt_of(claims):
+    """A jwt with the given payload; header and signature are never read here."""
+    enc = lambda x: base64.urlsafe_b64encode(x).decode().rstrip("=")
+    return f"{enc(b'{}')}.{enc(json.dumps(claims).encode())}.sig"
+
+
+class LoginTokenTest(unittest.TestCase):
+    """A newer ZCode login keeps the LOGIN's token in the store; the quota endpoint
+    wants the plan's, which `POST /api/auth/z/login` hands back for it."""
+
+    def setUp(self):
+        ref._zcode_project_tokens.clear()
+
+    def test_the_login_token_is_told_by_its_claims(self):
+        self.assertTrue(ref.zcode_is_login_token(jwt_of({"iss": "user-service", "token_type": "access_token"})))
+        self.assertFalse(ref.zcode_is_login_token(jwt_of({"api_key": "k", "user_key": "u"})))
+        self.assertFalse(ref.zcode_is_login_token("not-a-jwt"))
+        self.assertFalse(ref.zcode_is_login_token("a.!!!.c"))
+
+    def test_the_plans_own_token_is_sent_as_it_is(self):
+        login = {"name": "a@x.org", "access": jwt_of({"api_key": "k"})}
+        with mock.patch.object(ref.urllib.request, "urlopen") as open_url:
+            self.assertEqual(ref.zcode_bearer(login), login["access"])
+            open_url.assert_not_called()
+
+    def test_the_login_token_is_exchanged_once_per_login_token(self):
+        login = {"name": "a@x.org", "access": jwt_of({"iss": "user-service"})}
+        project = jwt_of({"api_key": "k"})
+        reply = mock.MagicMock()
+        reply.read.return_value = json.dumps({"data": {"access_token": project, "expires_in": 15552000}}).encode()
+        reply.__enter__.return_value = reply
+        with mock.patch.object(ref.urllib.request, "urlopen", return_value=reply) as open_url:
+            self.assertEqual(ref.zcode_bearer(login), project)
+            self.assertEqual(ref.zcode_bearer(login), project)
+            self.assertEqual(open_url.call_count, 1)
+            sent = open_url.call_args.args[0]
+            self.assertEqual(sent.full_url, ref.ZCODE_LOGIN_URL)
+            self.assertEqual(json.loads(sent.data), {"token": login["access"]})
+            # The store's token changed: a new exchange, not the old answer.
+            login["access"] = jwt_of({"iss": "user-service", "jti": "other"})
+            self.assertEqual(ref.zcode_bearer(login), project)
+            self.assertEqual(open_url.call_count, 2)
+        # Kept in memory only: one answer per login token this process has seen.
+        self.assertEqual(len(ref._zcode_project_tokens), 2)
+
+    def test_a_reply_without_a_token_is_refused(self):
+        login = {"name": "a@x.org", "access": jwt_of({"iss": "user-service"})}
+        reply = mock.MagicMock()
+        reply.read.return_value = json.dumps({"code": 500, "msg": "Z.ai user information is invalid",
+                                              "data": None, "success": False}).encode()
+        reply.__enter__.return_value = reply
+        with mock.patch.object(ref.urllib.request, "urlopen", return_value=reply):
+            with self.assertRaisesRegex(ref.ZcodeLoginRejected, "user information is invalid"):
+                ref.zcode_bearer(login)
+        self.assertEqual(ref._zcode_project_tokens, {})
+
+
+class FoldersTest(unittest.TestCase):
+    """The settings file's `[[folders]]` is read by the server; the script reads it too."""
+
+    class Args:
+        parent = None
+        dirs = []
+
+    def test_folders_become_auto_entries_after_accounts(self):
+        config = {"accounts": [{"dir": "C:/a", "kind": "claude"}],
+                  "folders": [{"path": "D:/Sources/.zcode-accounts/unitcraft/.zcode"},
+                              {"path": "~/.qoder"}]}
+        # `dedupe` hands back resolved paths, as it does for every other source.
+        got = [(d.as_posix(), k) for d, k in ref.dirs_from(self.Args(), config)]
+        self.assertEqual(got, [("C:/a", "claude"),
+                               ("D:/Sources/.zcode-accounts/unitcraft/.zcode", "auto"),
+                               ((Path.home() / ".qoder").as_posix(), "auto")])
+
+    def test_a_folder_named_twice_is_asked_once(self):
+        config = {"accounts": [{"dir": "X", "kind": "zcode"}], "folders": [{"path": "X"}]}
+        # The entry with a kind comes first, and the first kind wins.
+        self.assertEqual([(d.name, k) for d, k in ref.dirs_from(self.Args(), config)], [("X", "zcode")])
+
+    def test_a_folder_without_a_path_or_with_a_kind_is_refused(self):
+        for bad in ([{"path": " "}], [{"path": "X", "kind": "zcode"}], [{"dir": "X"}], ["X"]):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                ref.dirs_from(self.Args(), {"folders": bad})
+
+    def test_no_table_at_all_keeps_the_default_homes(self):
+        with mock.patch.object(ref, "env_dirs", return_value=[Path("~/.claude").expanduser()]) as homes:
+            self.assertEqual([(d.name, k) for d, k in ref.dirs_from(self.Args(), {})], [(".claude", "auto")])
+            homes.assert_called_once()
+
+
 class ConfigTest(unittest.TestCase):
     def test_zcode_kind_accepted(self):
         self.assertEqual(ref.kinded([{"dir": "~/.zcode", "kind": "zcode"}]),

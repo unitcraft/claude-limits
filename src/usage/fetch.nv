@@ -29,6 +29,8 @@ import claude_limits.usage.zcode.{parse_zcode, parse_zcode_plan, parse_zcode_quo
 import claude_limits.usage.qoder.{parse_qoder, parse_qoder_plan}
 import claude_limits.usage.parse.{ZcodePlan}
 import http.{Http, HttpError, HttpConfig}
+import std.encoding.base64.{Base64}
+import std.encoding.json.{Json}
 import claude_limits.usage.outcome.{Outcome, of_status, bad_body, transport_failed}
 import claude_limits.usage.parse.{Usage, PollOutcome}
 // `parse` through the module name: three free `parse` of one arity live in the binary
@@ -281,11 +283,115 @@ export fn fetch_codex(host str, port int, secure bool, path str, token str, acco
     exchange(host, port, secure, request_codex(host, path, token, account_id), SERVICE_CODEX)
 
 /// One poll of ZCode's PAID plan quota (the 5-hour and weekly windows): ONE
-/// bearer, the OAuth access token, on api.z.ai (plan 01.8, amendment). The
-/// two-bearer `request_zcode` shape belongs to the MCP meter, whose burn stays
-/// 0 on a start plan and which is no longer polled.
-export fn fetch_zcode(host str, port int, secure bool, path str, access str) Http -> Reply =>
-    exchange(host, port, secure, request_kimi(host, path, access), SERVICE_ZCODE)
+/// bearer on api.z.ai (plan 01.8, amendment). The two-bearer `request_zcode` shape
+/// belongs to the MCP meter, whose burn stays 0 on a start plan and which is no
+/// longer polled.
+///
+/// WHICH bearer: a NEWER login keeps the LOGIN's token in the store (a jwt naming no
+/// `api_key`, an hour old at most), and the quota endpoint refuses it -- "token
+/// expired or incorrect" on two fresh profiles, 2026-12-07. The app does not send it
+/// either: it exchanges it first (`POST /api/auth/z/login`, its `project-access-token`)
+/// and sends the answer. So does this, every round -- nothing is kept between rounds
+/// here, where the reference keeps the answer until the store's token changes. An
+/// older store holds the plan's own token under the same name, and that one goes as it
+/// is.
+export fn fetch_zcode(host str, port int, secure bool, path str, access str) Http -> Reply {
+    if !needs_project_token(access) {
+        return exchange(host, port, secure, request_kimi(host, path, access), SERVICE_ZCODE)
+    }
+    match send_text(ZCODE_LOGIN_HOST, 443, true, request_zcode_login(ZCODE_LOGIN_HOST, ZCODE_LOGIN_PATH, access)) {
+        Err(_) => Reply.new(transport_failed(), Usage.empty())
+        Ok(raw) => match project_token_of_reply(raw) {
+            // The login's token is stale: the same verdict, and the same advice, as any
+            // other rejected token -- start ZCode under this login once.
+            Err(_) => Reply.new(of_status(401, 0), Usage.empty())
+            Ok(project) => exchange(host, port, secure, request_kimi(host, path, project), SERVICE_ZCODE)
+        }
+    }
+}
+
+// The login exchange, on the same origin as the quota; private as `CRLF` is.
+const ZCODE_LOGIN_HOST = "api.z.ai"
+const ZCODE_LOGIN_PATH = "/api/auth/z/login"
+
+/// Whether `access` is the LOGIN's token: a jwt whose payload is an object without
+/// `api_key`. Anything else -- not a jwt, not an object -- is sent as it is: the
+/// reader guesses nothing about a token it does not recognise.
+export fn needs_project_token(access str) -> bool {
+    ro parts = access.split(".").collect()
+    if parts.len() != 3 { return false }
+    match Base64.decode_url(parts[1]) {
+        Err(_) => false
+        Ok(bytes) => match Json.parse(bytes.to_str_lossy()) {
+            Err(_) => false
+            Ok(v) => match v.object() {
+                Some(o) => match o.get("api_key") {
+                    None => true
+                    Some(_) => false
+                }
+                None => false
+            }
+        }
+    }
+}
+
+/// `POST /api/auth/z/login` with the login's token in the body, serialised.
+export fn request_zcode_login(host str, path str, token str) -> str {
+    ro body = "{\"token\":\"${token}\"}"
+    consume sb = StringBuilder.new()
+    sb.append("POST ${path} HTTP/1.1${CRLF}")
+    sb.append("Host: ${host}${CRLF}")
+    sb.append("User-Agent: claude-limits${CRLF}")
+    sb.append("Accept: application/json${CRLF}")
+    sb.append("Content-Type: application/json${CRLF}")
+    sb.append("Content-Length: ${body.byte_len()}${CRLF}")
+    sb.append("Connection: close${CRLF}${CRLF}")
+    sb.append(body)
+    sb
+}
+
+/// The plan's token out of the login's reply (`{"data":{"access_token":...}}`).
+/// EVERY failure is an Err with one text: the reply carries the login's token's
+/// verdict, and nothing of it is worth repeating to the person.
+export fn project_token_of_reply(raw str) -> Result[str, str] {
+    if status_of(raw) != 200 { return Err("the login was refused") }
+    ro v = match Json.parse(body_of(raw)) {
+        Err(_) => return Err("the login was refused")
+        Ok(v) => v
+    }
+    ro obj = match v.object() {
+        Some(o) => o
+        None => return Err("the login was refused")
+    }
+    ro data = match obj.get("data") {
+        Some(d) => d
+        None => return Err("the login was refused")
+    }
+    match data.object() {
+        Some(d) => match d.get("access_token") {
+            Some(t) => match t.str() {
+                Some(s) => if s == "" { Err("the login was refused") } else { Ok(s) }
+                None => Err("the login was refused")
+            }
+            None => Err("the login was refused")
+        }
+        None => Err("the login was refused")
+    }
+}
+
+/// The exchange, as TEXT on both sides -- the one door to the wire in this package.
+///
+/// http 0.3 made the effect byte-native: `send` takes `[]u8`, a `HttpConfig` and hands
+/// back `[]u8`. The readers here are decisions about text (the header note), and a
+/// request is ASCII with a UTF-8 token, so the policy is the package's default and the
+/// reply is decoded lossily: a status line that is not text reads as status 0, which
+/// `exchange` already treats as "not an HTTP outcome at all".
+export fn send_text(host str, port int, secure bool, request str) Http -> Result[str, HttpError] {
+    match Http.send(host, port, secure, request.bytes(), HttpConfig.new()) {
+        Err(e) => Err(e)
+        Ok(raw) => Ok(raw.to_str_lossy())
+    }
+}
 
 /// One poll of ZCode's plan endpoint (the reference's `fetch_zcode_plan`): the jwt
 /// alone authorizes this one, so it is `request_kimi`'s shape. BEST-EFFORT BY DESIGN:

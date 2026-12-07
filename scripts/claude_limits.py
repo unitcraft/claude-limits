@@ -107,6 +107,7 @@ CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"   # what the Code
 ZCODE_BASE_URL = "https://zcode.z.ai"          # the desktop app's endpoint origin ($ZCODE_BASE_URL)
 ZCODE_QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit"   # the PAID plan's windows ($ZCODE_QUOTA_URL)
 ZCODE_PLAN_PATH = "/api/v1/zcode-plan/billing/current"   # plan name and end date, jwt only
+ZCODE_LOGIN_URL = "https://api.z.ai/api/auth/z/login"   # the login's token -> the plan's ($ZCODE_LOGIN_URL)
 DEFAULT_INTERVAL = 300
 MIN_INTERVAL = 60
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1137,14 +1138,67 @@ def zcode_base_url():
     return base or ZCODE_BASE_URL
 
 
+def zcode_is_login_token(access):
+    """True of the token a NEWER login keeps in the store: a jwt that names no
+    `api_key`. The quota endpoint refuses it ("token expired or incorrect", measured
+    2026-12-07 on two fresh profiles); the app does not send it either -- it exchanges
+    it first (see `zcode_bearer`). Anything that is not such a jwt is sent as it is:
+    the older store keeps the plan's own token under the same name."""
+    parts = access.split(".")
+    if len(parts) != 3:
+        return False
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except (ValueError, TypeError):
+        return False
+    return isinstance(claims, dict) and "api_key" not in claims
+
+
+class ZcodeLoginRejected(ValueError):
+    """api.z.ai refused the login's token: it lives ONE HOUR (measured 2026-12-07),
+    and nothing here renews it -- the app does, and rewrites the store when it does."""
+
+
+# The plan's token per (account, login token), for this process only. Never written:
+# the rule about ZCode's directories holds for a token the app itself keeps in memory.
+_zcode_project_tokens = {}
+
+
+def zcode_bearer(login):
+    """What the quota request carries. The store's token when it is the plan's own;
+    else the token `POST /api/auth/z/login` hands back for it -- the exchange the app
+    performs before its first request (its `project-access-token`). The answer lives
+    for months (expires_in 15552000), so it is kept until the store's token changes."""
+    access = login["access"]
+    if not zcode_is_login_token(access):
+        return access
+    key = (login["name"], access)
+    if key not in _zcode_project_tokens:
+        req = urllib.request.Request(
+            os.environ.get("ZCODE_LOGIN_URL", "").strip() or ZCODE_LOGIN_URL,
+            data=json.dumps({"token": access}).encode("utf-8"),
+            headers={"User-Agent": "claude-limits", "Accept": "application/json",
+                     "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            reply = json.loads(r.read().decode("utf-8"))
+        token = (reply.get("data") or {}).get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ZcodeLoginRejected(str(reply.get("msg") or "named no access_token"))
+        _zcode_project_tokens[key] = token
+    return _zcode_project_tokens[key]
+
+
 def fetch_zcode_quota(login):
     """The PAID plan's windows (the app's "Usage remaining": 5 hours, weekly).
-    ONE bearer -- the OAuth access token -- and it is the token the credentials
-    file holds, so this works from outside (unlike billing/balance, whose fresh
-    jwt only the app has, plan 01.8, amendment 2026-10-31)."""
+    ONE bearer -- the token `zcode_bearer` names -- and it comes from the credentials
+    file with one request at most, so this works from outside (unlike
+    billing/balance, whose fresh jwt only the app has, plan 01.8, amendment
+    2026-10-31)."""
     req = urllib.request.Request(
         os.environ.get("ZCODE_QUOTA_URL", "").strip() or ZCODE_QUOTA_URL,
-        headers={"Authorization": "Bearer " + login["access"],
+        headers={"Authorization": "Bearer " + zcode_bearer(login),
                  "User-Agent": "claude-limits", "Accept": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -2467,6 +2521,9 @@ def snapshot(dirs, paint, bar_style, offline_dir=None, refresher=None, kimi_refr
                     next_try[series] = now + (wait or MIN_INTERVAL)
                 asked = f"server asks to wait {wait} s" if wait else "no Retry-After given"
                 head, msg = paint.unknown(login["label"]), f"HTTP 429: too many requests; {asked}"
+            elif isinstance(e, ZcodeLoginRejected):
+                head, msg = (paint.dead(login["label"]),
+                             f"login token expired ({e}); start ZCode once under this profile")
             elif isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
                 head, msg = (paint.dead(login["label"]),
                              f"HTTP {e.code}: token rejected; start ZCode once to refresh it")

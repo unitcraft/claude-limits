@@ -349,7 +349,15 @@ values are AES-256-GCM encrypted (`enc:v1:...`, the key derived from the
 machine, or `enc:v2:...`). The Python script reads v2 OS keys from Windows
 Credential Manager under the same Windows user as ZCode; v2 `env` keys use
 `ZCODE_CREDENTIAL_SECRET`, `ZCODE_CREDENTIAL_SECRET_FILE`, or the adjacent
-`credential-secret` file. OS keyrings on other platforms are not supported yet.
+`credential-secret` file. The adjacent file wins over both variables and is read
+per home: several profiles (`ZCODE_DATA_BASE_DIR` per account) are each sealed
+under their own key, which one environment variable cannot name. OS keyrings on
+other platforms are not supported yet. A newer ZCode login keeps the LOGIN's token
+in the store (it lives one hour); the quota endpoint wants the plan's, so the tool
+makes the same exchange the app does (`POST api.z.ai/api/auth/z/login`) before asking.
+While the store's token is fresh the rows appear; once it is an hour old, Z.ai refuses
+it and the card says to start ZCode once under that profile. The Nova server makes the
+exchange on every round; the script keeps the answer until the store's token changes.
 The script decrypts them in memory -- it never writes the file or keyring, and
 no refresh token exists in the store, so a rejected login is reported with
 advice to start ZCode once. Paid quota rows (`5h limit` and `weekly limit`)

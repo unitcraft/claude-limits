@@ -12,8 +12,9 @@
 
 module usage.fetch_test
 
-import http.{Http, HttpError}
-import claude_limits.usage.fetch.{request_for, status_of, header_of, body_of, retry_after_of, fetch}
+import http.{Http, HttpError, HttpConfig}
+import std.encoding.base64.{Base64}
+import claude_limits.usage.fetch.{request_for, status_of, header_of, body_of, retry_after_of, fetch, needs_project_token, request_zcode_login, project_token_of_reply, fetch_zcode}
 import claude_limits.model.snapshot.{AccountState}
 
 const EOL = "\r\n"
@@ -158,4 +159,94 @@ test "200 with a truncated body: error, not a crash and not a silent empty" {
 
 test "a reply that is not HTTP at all is a transport failure, not a status" {
     assert(poll_against("this is not a response") == AccountState.Unknown)
+}
+
+// ── the ZCode login exchange (2026-12-07) ────────────────────────────────────
+//
+// A newer ZCode login keeps the LOGIN's token in the store; the quota endpoint wants
+// the plan's, which `POST /api/auth/z/login` hands back for it. The reference's twin
+// is `zcode_bearer` in scripts/claude_limits.py.
+
+fn b64_text(s str) -> str => Base64.encode_url(s.bytes())
+
+/// A jwt with the given payload; its header and signature are never read here.
+fn jwt_of(payload str) -> str => "${b64_text("{}")}.${b64_text(payload)}.sig"
+
+// FUNCTIONS, not `const`: the 0.1.13 compiler emitted a use of `nv_QUOTA_BODY` where it
+// declared nothing (measured 2026-12-07, `fetch_test` failed in C with "use of
+// undeclared identifier"); a fn body is emitted whole, where it is called.
+fn quota_body() -> str => "{\"code\":200,\"data\":{\"limits\":[{\"type\":\"CREDIT_LIMIT\",\"unit\":3,\"number\":5,\"percentage\":10,\"nextResetTime\":1796681965455}]}}"
+fn login_ok() -> str => "{\"code\":200,\"data\":{\"access_token\":\"plan-token\",\"expires_in\":15552000}}"
+fn login_refused() -> str => "{\"code\":500,\"msg\":\"Z.ai user information is invalid\",\"data\":null,\"success\":false}"
+
+test "the login's token is told by its claims, and nothing else is" {
+    assert(needs_project_token(jwt_of("{\"iss\":\"user-service\",\"token_type\":\"access_token\"}")))
+    // The older store keeps the plan's own token under the same name.
+    assert(!needs_project_token(jwt_of("{\"api_key\":\"k\",\"user_key\":\"u\"}")))
+    assert(!needs_project_token("not-a-jwt"))
+    assert(!needs_project_token("a.!!!.c"))
+}
+
+test "the login request carries the token in a JSON body, never as a bearer" {
+    ro r = request_zcode_login("api.z.ai", "/api/auth/z/login", "login-token")
+    assert(r.starts_with("POST /api/auth/z/login HTTP/1.1"))
+    assert(r.contains("Host: api.z.ai"))
+    assert(r.contains("Content-Type: application/json"))
+    assert(r.ends_with("{\"token\":\"login-token\"}"))
+    assert(!r.contains("Authorization:"))
+}
+
+test "the plan's token is read out of the login reply; every other reply is refused" {
+    ro ok = reply("HTTP/1.1 200 OK", "Content-Type: application/json", login_ok())
+    assert(match project_token_of_reply(ok) { Ok(t) => t == "plan-token", Err(_) => false })
+    ro refused = reply("HTTP/1.1 200 OK", "Content-Type: application/json", login_refused())
+    assert(match project_token_of_reply(refused) { Ok(_) => false, Err(_) => true })
+    ro http = reply("HTTP/1.1 500 x", "", "")
+    assert(match project_token_of_reply(http) { Ok(_) => false, Err(_) => true })
+}
+
+/// One ZCode poll against an endpoint that answers the login and the quota; what was
+/// asked of it, in order.
+fn zcode_poll(access str, login_reply str, mut asked []str) -> AccountState {
+    mut state = AccountState.Unknown
+    with Http = effect Http {
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            ro r = request.to_str_lossy()
+            asked.push(r)
+            if r.starts_with("POST /api/auth/z/login") {
+                Ok(reply("HTTP/1.1 200 OK", "Content-Type: application/json", login_reply).bytes())
+            } else {
+                Ok(reply("HTTP/1.1 200 OK", "Content-Type: application/json", quota_body()).bytes())
+            }
+        }
+    } {
+        state = fetch_zcode("api.z.ai", 443, true, "/api/monitor/usage/quota/limit", access).outcome.state
+    }
+    state
+}
+
+test "the plan's own token goes to the quota as it is: one request, no login" {
+    ro access = jwt_of("{\"api_key\":\"k\"}")
+    mut asked []str = []
+    assert(zcode_poll(access, login_refused(), asked) == AccountState.Ok)
+    assert(asked.len() == 1)
+    assert(asked[0].starts_with("GET /api/monitor/usage/quota/limit"))
+    assert(asked[0].contains("Authorization: Bearer ${access}"))
+}
+
+test "the login's token is exchanged first, and the quota is asked with the plan's" {
+    ro access = jwt_of("{\"iss\":\"user-service\"}")
+    mut asked []str = []
+    assert(zcode_poll(access, login_ok(), asked) == AccountState.Ok)
+    assert(asked.len() == 2)
+    assert(asked[0].starts_with("POST /api/auth/z/login"))
+    assert(asked[1].contains("Authorization: Bearer plan-token"))
+    // The login's token is never sent where the plan's is expected.
+    assert(!asked[1].contains(access))
+}
+
+test "a refused login is a rejected token, and the quota is not asked at all" {
+    mut asked []str = []
+    assert(zcode_poll(jwt_of("{\"iss\":\"user-service\"}"), login_refused(), asked) == AccountState.Error)
+    assert(asked.len() == 1)
 }
