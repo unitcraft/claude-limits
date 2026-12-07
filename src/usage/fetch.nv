@@ -28,7 +28,7 @@ import claude_limits.usage.codex.{parse_codex}
 import claude_limits.usage.zcode.{parse_zcode, parse_zcode_plan, parse_zcode_quota}
 import claude_limits.usage.qoder.{parse_qoder, parse_qoder_plan}
 import claude_limits.usage.parse.{ZcodePlan}
-import http.{Http, HttpError}
+import http.{Http, HttpError, HttpConfig}
 import claude_limits.usage.outcome.{Outcome, of_status, bad_body, transport_failed}
 import claude_limits.usage.parse.{Usage, PollOutcome}
 // `parse` through the module name: three free `parse` of one arity live in the binary
@@ -292,7 +292,7 @@ export fn fetch_zcode(host str, port int, secure bool, path str, access str) Htt
 /// the plan line is a nicety beside the burn, and any failure of it -- transport,
 /// status, parse -- is `None`, not an account state.
 export fn fetch_zcode_plan(host str, port int, secure bool, path str, token str) Http -> Option[ZcodePlan] {
-    match Http.send(host, port, secure, request_kimi(host, path, token)) {
+    match send_text(host, port, secure, request_kimi(host, path, token)) {
         Err(_) => None
         Ok(raw) => {
             if status_of(raw) != 200 { return None }
@@ -311,7 +311,7 @@ export fn fetch_qoder(host str, port int, secure bool, path str, token str) Http
 /// a nicety beside the quota, and any failure of it -- transport, status, parse --
 /// is `None`, not an account state.
 export fn fetch_qoder_plan(host str, port int, secure bool, path str, token str) Http -> Option[ZcodePlan] {
-    match Http.send(host, port, secure, request_qoder(host, path, token)) {
+    match send_text(host, port, secure, request_qoder(host, path, token)) {
         Err(_) => None
         Ok(raw) => {
             if status_of(raw) != 200 { return None }
@@ -321,7 +321,7 @@ export fn fetch_qoder_plan(host str, port int, secure bool, path str, token str)
 }
 
 fn exchange(host str, port int, secure bool, request str, service int) Http -> Reply {
-    match Http.send(host, port, secure, request) {
+    match send_text(host, port, secure, request) {
         // The request never arrived. `unknown`, and the last good reading stays.
         Err(_) => Reply.new(transport_failed(), Usage.empty())
         Ok(raw) => {

@@ -9,7 +9,7 @@
 module server.feed_test
 
 import std.time.civil.{TimeZone}
-import http.{Http, HttpError}
+import http.{Http, HttpError, HttpConfig}
 import claude_limits.accounts.discover.{Dirs}
 import claude_limits.accounts.login.{Creds, TokenState}
 import claude_limits.usage.poller.{PollLog, Reading}
@@ -93,9 +93,11 @@ fn reply_429() -> str => "HTTP/1.1 429 Too Many Requests${EOL}Retry-After: 120${
 
 fn endpoint[T](mut a Asked, raw str, body fn() Http PollLog Creds -> T) -> T =>
     with Http = effect Http {
-        send(host, port, secure, request) -> Result[str, HttpError] {
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            // http 0.3: the wire is bytes; the fakes below speak text, as the readers do.
+            ro request = request.to_str_lossy()
             a.n += 1
-            Ok(raw)
+            Ok(raw.bytes())
         }
     } {
         with PollLog = effect PollLog {
@@ -183,9 +185,11 @@ fn cx_disk[T](body fn() Dirs Creds -> T) -> T =>
 
 fn cx_endpoint[T](mut a Asked, raw str, body fn() Http PollLog Creds -> T) -> T =>
     with Http = effect Http {
-        send(host, port, secure, request) -> Result[str, HttpError] {
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            // http 0.3: the wire is bytes; the fakes below speak text, as the readers do.
+            ro request = request.to_str_lossy()
             a.n += 1
-            Ok(raw)
+            Ok(raw.bytes())
         }
     } {
         with PollLog = effect PollLog {
@@ -358,9 +362,11 @@ test "a ZCode store that will not open is a login with the reason, not a missing
 // from the app's log without any request (plan 01.8, amendment).
 fn zc_endpoint[T](mut a Asked, quota str, body fn() Http PollLog Creds -> T) -> T =>
     with Http = effect Http {
-        send(host, port, secure, request) -> Result[str, HttpError] {
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            // http 0.3: the wire is bytes; the fakes below speak text, as the readers do.
+            ro request = request.to_str_lossy()
             a.n += 1
-            Ok(quota)
+            Ok(quota.bytes())
         }
     } {
         with PollLog = effect PollLog {

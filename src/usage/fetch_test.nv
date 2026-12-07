@@ -113,7 +113,11 @@ fn poll_against(raw str) -> AccountState {
     // not root ([M-178-mock-handler-gc-trace]); and this test needs one fixed reply,
     // not a route table, so the simpler thing is also the safer one.
     with Http = effect Http {
-        send(host, port, secure, request) -> Result[str, HttpError] { Ok(raw) }
+        // http 0.3: the wire is bytes; this fake speaks text, as the readers do.
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            ro _request = request.to_str_lossy()
+            Ok(raw.bytes())
+        }
     } {
         state = fetch("api.example.com", 443, true, "/v1/usage", "t").outcome.state
     }

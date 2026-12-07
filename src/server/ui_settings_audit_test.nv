@@ -7,7 +7,7 @@
 module server.ui_settings_audit_test
 
 import std.time.civil.{TimeZone}
-import http.{Http, HttpError}
+import http.{Http, HttpError, HttpConfig}
 import claude_limits.accounts.discover.{Dirs}
 import claude_limits.accounts.login.{Creds}
 import claude_limits.usage.poller.{PollLog, Reading}
@@ -72,9 +72,11 @@ fn reply(percent int) -> str =>
 
 fn with_endpoint[T](mut a Asked, body fn() Http PollLog Creds -> T) -> T =>
     with Http = effect Http {
-        send(host, port, secure, request) -> Result[str, HttpError] {
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            // http 0.3: the wire is bytes; the fakes below speak text, as the readers do.
+            ro request = request.to_str_lossy()
             a.calls += 1
-            Ok(reply(a.percent))
+            Ok(reply(a.percent).bytes())
         }
     } {
         with PollLog = effect PollLog {

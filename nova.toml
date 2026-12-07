@@ -58,14 +58,19 @@ name = "claude-limits"
 path = "src/claude_limits.nv"
 
 [dependencies]
-http = { git = "https://github.com/nv-lang/nova-http", version = "0.2" }
+# 2026-12-07: moved to the newest lines -- http 0.3, tls 0.3, compress 0.2 -- which is
+# what polaris 0.2.7 (and its main) is built on, per its own manifest. The old line
+# stopped at polaris 0.2.4 over http 0.2, which the 0.1.13 compiler refuses: three
+# E_READONLY_FIELD in its `auth.nv`, `openapi.nv`, `server.nv`. 0.2.7 over http 0.3
+# builds clean on the same compiler.
+http = { git = "https://github.com/nv-lang/nova-http", version = "0.3" }
 polaris = { git = "https://github.com/nv-lang/nova-polaris", version = "0.2" }
-tls = { git = "https://github.com/nv-lang/nova-tls", version = "0.2" }
+tls = { git = "https://github.com/nv-lang/nova-tls", version = "0.3" }
 # DIRECT, though nothing here imports it: `http` does, and a package's [ffi] shim
 # is compiled only for a DIRECT dependency -- as a transitive one the link fails on
 # five compress_brotli_dec_* symbols (registry 221.1 #1033, probes/brotli-shim-link).
 # Remove when #1033 is fixed; spike T0.2 carries the same line.
-compress = { git = "https://github.com/nv-lang/nova-compress", version = "0.1" }
+compress = { git = "https://github.com/nv-lang/nova-compress", version = "0.2" }
 # Storage (plan 01.4, tasks T2.2-T2.7). Pulled by version, which means BY TAG: the
 # resolver takes the newest matching tag, so a fix sitting on the package's `main` is
 # invisible here until it is tagged.
