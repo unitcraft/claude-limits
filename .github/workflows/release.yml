@@ -44,7 +44,9 @@ jobs:
       # against the sum before anything from it runs.
       - name: The nova compiler (release)
         run: |
-          IFS=$'\t' read -r url sha < <(python pkg/scripts/nova_run.py --release)
+          # `tr -d '\r'`: python on Windows ends its line with CR, and `sha256sum -c`
+          # reads the carriage return as part of the sum (the first run failed here).
+          IFS=$'\t' read -r url sha < <(python pkg/scripts/nova_run.py --release | tr -d '\r')
           echo "$url"
           curl -fsSL -o nova.zip "$url"
           echo "$sha *nova.zip" | sha256sum -c -
