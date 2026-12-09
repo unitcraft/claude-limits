@@ -33,8 +33,11 @@ Each card is one account; each row is one limit window.
 
 The `session 5h` row is the five-hour window, `all 7d` the weekly window over all
 models, `Opus 7d` a weekly window for one model, `month` the monthly window of Kimi Code
-and of a free Codex plan, `plan usage` the burn window of a ZCode plan, `quota`
-the monthly sum of a Qoder plan.
+and of a free Codex plan, `plan usage` the burn window of a ZCode plan,
+the two credit pools of a Qoder plan (`month (plan)`, `month (add-on)`), its
+campaign grants (`month (<title>)`, e.g. `month (SOTA Exclusive Credits)`), and
+`quota` the summed fallback when Qoder names no pools. A bonus pool (top-up or
+grant) colours its own row but never the account's plaque.
 
 ## Why
 
@@ -161,14 +164,12 @@ page, check the sum (`sha256sum -c SHA256SUMS.txt`), unpack, run `claude-limits.
 **From source:** the tool is built with the [Nova](https://nv-lang.org) toolchain. On
 Windows (Linux cannot link the database yet -- see below):
 
-Keep the three checkouts side by side -- `nova/`, `nova-duckdb/` and this
-repository in one parent directory; `./nova.sh` finds the compiler there. Elsewhere,
-set `NOVA_MAIN_REPO` to the root of the nova checkout (the directory holding
-`nova-cli/`), and give `nova.override.toml` an absolute path.
-
-1. Build the `nova` compiler (Rust 1.85+) from `nv-lang/nova` at the commit named
-   by `NOVA_REF` in `.github/workflows/ci.yml` or newer (`cd nova/nova-cli && cargo
-   build --release`), and Boehm GC (`vcpkg install bdwgc:x64-windows-static`).
+1. Unpack the `nova-oracle-<version>-windows-x86_64.zip` release of the compiler
+   ([releases](https://github.com/nv-lang/nova/releases); 0.1.13 is the version this
+   repository builds with) beside this repository, as `nova-oracle-<version>/`. The
+   folder `nova-oracle-0.1.13/` next to this one is where `./nova.sh` looks; elsewhere
+   set `NOVA_RELEASE_DIR` to the unpacked folder. A C compiler is needed (MSVC, or
+   clang through `--toolchain`).
 2. Build the database library once: check out `nv-lang/nova-duckdb` at `v0.2.2`
    with submodules and run `scripts/build-duckdb.ps1` (40-60 minutes the first
    time; Visual Studio 2022 and LLVM are needed).
@@ -181,13 +182,16 @@ set `NOVA_MAIN_REPO` to the root of the nova checkout (the directory holding
    ```
 
 4. `./nova.sh build src/claude_limits.nv -o target/claude-limits.exe` -- about two
-   minutes the first time (the runtime libraries are built once), under a minute
-   after. Warnings from the dependencies (`[new-then-cap]` in nova-compress) are
+   minutes. Warnings from the dependencies (`[new-then-cap]` in nova-compress) are
    expected.
 
 `./nova.sh` runs a copy of the compiler (in `target/nova-bin/`), never the binary in
-the `nova` checkout, so a rebuild of the compiler is never blocked by a build here.
-The CI workflow (`.github/workflows/ci.yml`) is the same recipe, step by step.
+the release folder, and compiles per module (`NOVA_MULTI_TU=1`). The compiler version,
+its download URL and SHA-256 live in one place, `scripts/nova_run.py` (`ORACLE`);
+`python scripts/nova_run.py --release` prints the last two. To build with a
+development tree of the compiler instead, set `NOVA_MAIN_REPO` to its root (the
+directory holding `nova-cli/`). The CI workflow (`.github/workflows/ci.yml`) is the
+same recipe, step by step.
 
 ## Run
 
@@ -345,10 +349,24 @@ ZCode works in the reference script (plan
 [01.8](docs/plans/01.8-zcode.md)); the Nova binary follows. A folder holding
 `v2/credentials.json` is a ZCode home: the desktop app's token store, whose
 values are AES-256-GCM encrypted (`enc:v1:...`, the key derived from the
-machine). The script decrypts them in memory -- it never writes the file, and
+machine, or `enc:v2:...`). The Python script reads v2 OS keys from Windows
+Credential Manager under the same Windows user as ZCode; v2 `env` keys use
+`ZCODE_CREDENTIAL_SECRET`, `ZCODE_CREDENTIAL_SECRET_FILE`, or the adjacent
+`credential-secret` file. The adjacent file wins over both variables and is read
+per home: several profiles (`ZCODE_DATA_BASE_DIR` per account) are each sealed
+under their own key, which one environment variable cannot name. OS keyrings on
+other platforms are not supported yet. A newer ZCode login keeps the LOGIN's token
+in the store (it lives one hour); the quota endpoint wants the plan's, so the tool
+makes the same exchange the app does (`POST api.z.ai/api/auth/z/login`) before asking.
+While the store's token is fresh the rows appear; once it is an hour old, Z.ai refuses
+it and the card says to start ZCode once under that profile. The Nova server makes the
+exchange on every round; the script keeps the answer until the store's token changes.
+The script decrypts them in memory -- it never writes the file or keyring, and
 no refresh token exists in the store, so a rejected login is reported with
-advice to start ZCode once. One `plan usage` row (burn and reset) and a plan
-line (name and end date) are shown.
+advice to start ZCode once. Paid quota rows (`5h limit` and `weekly limit`)
+come from Z.ai; `plan usage` and the promotion's name and end date come from
+ZCode's balance log. The Nova server also reads v2 OS keys from Windows
+Credential Manager and displays the paid quota windows.
 
 Qoder works the same way (task 035): a folder holding `.qoder-app-status.json`
 is a Qoder home (the CLI's default `~/.qoder`, or `$QODER_HOME`). The identity
@@ -357,8 +375,13 @@ base64 over AES-128-CBC, keyed by the first 16 characters of
 `.auth/machine_id` -- the scheme taken off Qoder CLI's own WASM module. The
 script decrypts the store in memory and never writes it; no refresh token
 exists in the store, so a rejected login is reported with advice to start
-Qoder once. One `quota` row -- the total against the plan's month, no package
-breakdown -- and a plan line (name and end date) are shown.
+Qoder once. Three kinds of rows appear the way Qoder's "My usage" shows them:
+`month (plan)` (the purchased credits), `month (add-on)` (a top-up) and one
+`month (<title>)` per campaign grant (`month (SOTA Exclusive Credits)`), each
+with its own expiry. Top-ups and grants are bonus pools: their own row is
+coloured, but they never raise the account plaque -- the purchased plan is the
+limit. A reply that names no pool falls back to one `quota` row carrying Qoder's
+summed percentage. A plan line (name and end date) is shown too.
 
 A path with non-ASCII characters (a Cyrillic user name, say) works since the Nova
 runtime reads the command line and the environment as UTF-8 (nova `2488a47be`; the
@@ -384,7 +407,9 @@ accounts = [{ dir = "~/.claude", kind = "claude" },                 # individual
 `kind` is mandatory: `claude` looks for `.credentials.json`, `kimi` for
 `credentials/*.json`, `codex` for `auth.json`, `zcode` for
 `v2/credentials.json`, `qoder` for `.qoder-app-status.json`, `auto` accepts
-any of them.
+any of them. The script also reads the server's `[[folders]]` table from the same file
+(2026-12-08): each folder is taken as `auto`, after the `accounts` entries, so a folder
+added on the page's settings appears in the terminal too.
 Without a config file the tool falls back to `~/.claude`, `CLAUDE_CONFIG_DIR`,
 `~/.kimi-code` (`KIMI_CODE_HOME`), `~/.codex` (`CODEX_HOME`), `~/.zcode`
 (`ZCODE_HOME`) and `~/.qoder` (`QODER_HOME`).

@@ -45,7 +45,7 @@ fn account() -> AccountView => {
 fn limit(kind str, percent int, seconds_left int, window_sec int) -> LimitView => {
     account_id: "a-1", kind, model: "", label: kind, percent, severity: "normal", server_severity: "",
     locked: false, locked_reason: "", active: false, resets_at: "2026-10-01T11:00:00Z",
-    seconds_left, reset_label: "", window_sec, elapsed_share_hundredths: 0, forecast: None,
+    seconds_left, reset_label: "", window_sec, elapsed_share_hundredths: 0, forecast: None, bonus: false,
 }
 
 fn view(l LimitView) -> SnapshotView => {

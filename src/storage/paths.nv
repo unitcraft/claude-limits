@@ -90,6 +90,13 @@ export fn join(base str, name str, windows bool) -> str {
 ///
 /// On Windows BOTH separators count, so both are tried and the later cut wins. On
 /// POSIX a backslash is an ordinary character in a file name and must not cut.
+///
+/// A BARE NAME (`--config claude-limits.toml`) names a file in the working directory,
+/// and the answer says so: `.`. The first version returned the name itself, and its
+/// callers then built `<the file>\claude-limits.instance` of it -- nothing could be
+/// written beside the settings, the instance id came back empty, and every row of the
+/// round was refused for an author of `''` (found 2026-12-07, three starts that wrote
+/// no history). The file is not its own directory.
 export fn dir_of(path str, windows bool) -> str {
     ro by_slash = match path.rsplit_once("/") {
         Some((head, _)) => head
@@ -105,8 +112,11 @@ export fn dir_of(path str, windows bool) -> str {
     }
     // The longer head is the later separator: both are prefixes of the same string.
     ro head = if by_back.byte_len() > by_slash.byte_len() { by_back } else { by_slash }
-    if head == "" { return path }
-    head
+    if head != "" { return head }
+    // An empty head with a separator in front is the ROOT, not a bare name.
+    if path.starts_with("/") { return "/" }
+    if windows && path.starts_with("\\") { return "\\" }
+    "."
 }
 
 /// The whole table of 01.2 §1, as one pure function.

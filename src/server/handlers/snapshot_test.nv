@@ -87,6 +87,7 @@ fn lim(account_id str, kind str, model str, percent int) -> LimitView => {
     window_sec: 18000,
     elapsed_share_hundredths: 79,
     forecast: None,
+    bonus: false,
 }
 
 fn fixture() -> SnapshotView => {
@@ -261,6 +262,22 @@ test "limits follow their account, and inside it session, weekly_all, then model
     assert(v.limits[3].model == "Opus")
     assert(v.limits[4].account_id == "a-2")
     assert(v.limits[5].account_id == "a-3")
+}
+
+test "monthly pool rows keep the poller's order: plan, add-on, campaign" {
+    // The handler re-sorts weekly rows by model; a credit pool's order is the
+    // endpoint's (Qoder shows plan, add-on, then its campaign grants).
+    ro v = SnapshotView{ fetched_at: "", next_poll_at: "", tz: "+03:00", restored: false, worst: None,
+        accounts: [acc("q", "q@example.org")],
+        limits: [
+            lim("q", "monthly", "plan", 1),
+            lim("q", "monthly", "add-on", 100),
+            lim("q", "monthly", "SOTA Exclusive Credits", 0),
+        ] }
+    ro got = arrange(v, [], [], false, false)
+    assert(got.limits[0].model == "plan")
+    assert(got.limits[1].model == "add-on")
+    assert(got.limits[2].model == "SOTA Exclusive Credits")
 }
 
 // ── hiding ───────────────────────────────────────────────────────────────────

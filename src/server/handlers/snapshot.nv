@@ -164,11 +164,13 @@ export fn arrange(v SnapshotView, order []str, hidden []str, include_hidden bool
     { fetched_at: v.fetched_at, next_poll_at: v.next_poll_at, tz: v.tz, restored: v.restored, worst: v.worst, accounts: kept, limits: rows }
 }
 
-/// Does `a` sort after `b`?
+/// Does `a` sort after `b`? Monthly and plan rows keep the poller's order: they
+/// name credit pools (plan, add-on, campaign grants), not models.
 fn greater(a LimitView, b LimitView) -> bool {
     ro ra = kind_rank(a.kind)
     ro rb = kind_rank(b.kind)
     if ra != rb { return ra > rb }
+    if a.kind == "monthly" || a.kind == "plan" || b.kind == "monthly" || b.kind == "plan" { return false }
     a.model > b.model
 }
 

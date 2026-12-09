@@ -316,11 +316,24 @@ export function rowLabel(limit) {
  * Fixed row order (01.1 §2.1): session, all models, then models alphabetically.
  * A stable order matters more than it looks — rows that reshuffle between polls
  * make a page impossible to read at a glance.
+ *
+ * Monthly and plan rows are CREDIT POOLS (Qoder: plan, add-on, campaign grants):
+ * they keep the backend's order, which is the endpoint's, and sit after the
+ * model rows. Sorting them by model put `add-on` above the purchased `plan`.
  */
 export function sortLimits(limits) {
   const rank = (l) => (l.kind === 'session' ? 0 : l.kind === 'weekly_all' ? 1 : 2);
-  return [...limits].sort((a, b) =>
-    rank(a) - rank(b) || rowLabel(a).localeCompare(rowLabel(b)));
+  const pool = (l) => l.kind === 'monthly' || l.kind === 'plan';
+  return [...limits].sort((a, b) => {
+    const byRank = rank(a) - rank(b);
+    if (byRank !== 0) return byRank;
+    const pa = pool(a);
+    const pb = pool(b);
+    if (pa && pb) return 0;
+    if (pa) return 1;
+    if (pb) return -1;
+    return rowLabel(a).localeCompare(rowLabel(b));
+  });
 }
 
 /**

@@ -131,20 +131,26 @@ fn kind_rank(kind str) -> int {
 }
 
 /// §3.3: inside an account, `session`, `weekly_all`, then `weekly_scoped` by model.
+/// Monthly and plan rows keep the endpoint's own order (Qoder's plan, add-on, then
+/// its campaign pools): they name credit pools, not models.
 export fn in_row_order(windows []Window) -> []Window {
     // NOT `windows.collect()`, which the linter asks for: measured 2026-09-30, that form
     // followed by `sort_by` crashes the process (0xC0000005) where this loop does not
     // (probes/vec-collect-then-sort-crashes/).
     // nova:allow W_MANUAL_COLLECT -- the canon form crashes at run time, see the probe
-    mut out []Window = []
-    for w in windows { out.push(w) }
-    out.sort_by(fn(a Window, b Window) -> int => {
+    mut head []Window = []
+    mut tail []Window = []
+    for w in windows {
+        if w.kind == "monthly" || w.kind == "plan" { tail.push(w) } else { head.push(w) }
+    }
+    head.sort_by(fn(a Window, b Window) -> int => {
         ro ka = kind_rank(a.kind)
         ro kb = kind_rank(b.kind)
         if ka != kb { return ka - kb }
         a.model.compare(b.model)
     })
-    out
+    for w in tail { head.push(w) }
+    head
 }
 
 /// The length of a window of `kind`, in seconds: one home for it (the snapshot and the
@@ -169,7 +175,7 @@ fn limit_of(account_id str, w Window, th SeverityBounds, now_ms int, zone TimeZo
         percent: w.percent, severity: severity_of(w, th).to_str(), server_severity: "",
         locked: w.locked_reason != "", locked_reason: w.locked_reason, active: false,
         resets_at: iso_or_empty(w.resets_at_ms), seconds_left: left, reset_label: caption,
-        window_sec: span, elapsed_share_hundredths: elapsed, forecast: None,
+        window_sec: span, elapsed_share_hundredths: elapsed, forecast: None, bonus: w.bonus,
     }
 }
 
@@ -190,11 +196,11 @@ fn minute_of(iso str) -> str => if iso.byte_len() >= 16 { iso[0..16] } else { is
 /// The quota fingerprint of one account: every row's kind, model, percent and reset
 /// minute, in row order; "" when it has no rows. The reference's `sig` (`snapshot`).
 fn signature_of(account_id str, limits []LimitView) -> str {
-    mut s = ""
+    consume sb = StringBuilder.new()
     for l in limits {
-        if l.account_id == account_id { s = "${s}${l.kind}|${l.model}|${l.percent}|${minute_of(l.resets_at)};" }
+        if l.account_id == account_id { sb.append("${l.kind}|${l.model}|${l.percent}|${minute_of(l.resets_at)};") }
     }
-    s
+    sb
 }
 
 /// The shared pool (01.3 §3.3, amendment 2026-09-21; the reference's "same quota
@@ -242,6 +248,7 @@ fn sev_rank(s str) -> int {
 export fn worst_of(limits []LimitView) -> Option[WorstView] {
     mut best Option[WorstView] = None
     for l in limits {
+        if l.bonus { continue }
         ro better = match best {
             None => true
             Some(b) => {

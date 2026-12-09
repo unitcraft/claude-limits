@@ -39,6 +39,7 @@ module accounts.login
 /// discover.nv: with no write operation in the effect, a write cannot be written.
 export type Creds effect {
     read(path str) -> str        // "" when the file is absent or unreadable
+    zcode_os_key(path str) -> str // base64url key of this store; "" when unavailable
 }
 
 /// The bearer token. `consume`: used once, never copied, never printed.
@@ -163,11 +164,13 @@ export fn raw_field_int(text str, key str) -> int {
         Some((_, tail)) => tail
         None => return 0
     }
-    mut digits = ""
-    for ch in from_colon.trim_ascii().chars() {
-        if ch >= '0' && ch <= '9' { digits = "${digits}${ch}" } else { break }
+    ro digits = from_colon.trim_ascii()
+    mut i = 0
+    for ch in digits.chars() {
+        if ch >= '0' && ch <= '9' { i += 1 } else { break }
     }
-    digits.to_int() ?? 0
+    // The prefix is ASCII digits, so the char count is the byte offset.
+    digits[..i].to_int() ?? 0
 }
 
 /// Lower case, trimmed. One e-mail is one account (plan 01 §0), and `Main@Example.com`

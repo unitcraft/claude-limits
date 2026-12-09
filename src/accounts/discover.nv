@@ -82,10 +82,9 @@ const CLAUDE_DIR = ".claude"
 /// preserved, while a trailing separator is noise that makes the same folder look
 /// like two different keys.
 export fn normalise(path str) -> str {
-    mut out = ""
-    for ch in path.chars() {
-        if ch == '\\' { out = "${out}/" } else { out = "${out}${ch}" }
-    }
+    // `@replace`, not a loop over the characters feeding a StringBuilder: the
+    // standard library spells this transformation (owner's word, 2026-12-07).
+    ro out = path.replace("\\", "/")
     if out == "/" { return out }
     if out == "//" { return out }
     out.strip_suffix("/") ?? out

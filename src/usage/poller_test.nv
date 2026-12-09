@@ -17,7 +17,7 @@
 
 module usage.poller_test
 
-import http.{Http, HttpError}
+import http.{Http, HttpError, HttpConfig}
 import claude_limits.usage.poller.{PollTarget, PollLog, Reading, poll_once, tick, refresh, wait_after, may_ask}
 import claude_limits.accounts.login.{TokenState}
 import claude_limits.usage.schedule.{Interval, PollSchedule, due}
@@ -75,9 +75,11 @@ fn acct() -> PollTarget =>
 /// the two counters and then assert about the one it has.
 fn spied[T](mut s Spy, raw str, body fn() Http PollLog -> T) -> T =>
     with Http = effect Http {
-        send(host, port, secure, request) -> Result[str, HttpError] {
+        send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+            // http 0.3: the wire is bytes; the fakes below speak text, as the readers do.
+            ro request = request.to_str_lossy()
             s.asked(request)
-            Ok(raw)
+            Ok(raw.bytes())
         }
     } {
         with PollLog = effect PollLog {

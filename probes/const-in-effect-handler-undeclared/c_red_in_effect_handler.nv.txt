@@ -1,0 +1,17 @@
+// C: THE RED ONE. The constant read in the BODY OF AN EFFECT HANDLER.
+module main
+
+const K = 7
+
+type Probe effect {
+    ask() -> int
+}
+
+fn main() Io -> () {
+    ro got = with Probe = effect Probe {
+        ask() -> int { K }
+    } {
+        Probe.ask()
+    }
+    println("${got}")
+}

@@ -977,7 +977,7 @@ fn serve_mode(exe str, config_override str) Io Net Time Detach -> int {
                     ro bounds = SeverityBounds.new(cfg.thresholds.warning, cfg.thresholds.critical)
                     // The ZCode store's secret, resolved once (plan 01.8): the environment
                     // is not an effect of a round, so the start hands it over.
-                    ro zsec = with Os = real_os() { zcode_store_secret() }
+                    ro zsec = with_real_disk(fn() Dirs Creds -> str => with Os = real_os() { zcode_store_secret() })
                     ro rounds = Rounds.new(cfg.folders, cfg.poll.interval_sec, bounds, TimeZone.Fixed(Offset.local()), Offset.local().to_iso(), cfg.refresh, zsec)
                     if loaded.missing {
                         say("no settings file yet, running on the defaults (${paths.config_file})")
@@ -1171,12 +1171,7 @@ fn main() Io Net Time Detach {
                         if named == 0 { return all }
 
                         for acc in group(logins, now_ms) {
-                            mut names = ""
-                            mut first = true
-                            for n in acc.dirs {
-                                if first { names = n } else { names = "${names}, ${n}" }
-                                first = false
-                            }
+                            ro names = acc.dirs.join(", ")
                             all.push(account_header(acc.email, acc.org, names))
 
                             // No live token: the reference prints the note and makes

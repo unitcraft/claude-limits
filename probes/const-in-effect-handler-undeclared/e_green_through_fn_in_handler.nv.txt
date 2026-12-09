@@ -1,0 +1,20 @@
+// E: the same handler, the constant read through a function -- the workaround
+// fetch_test.nv uses (constants turned into functions).
+module main
+
+const K = 7
+
+type Probe effect {
+    ask() -> int
+}
+
+fn seven() -> int => K
+
+fn main() Io -> () {
+    ro got = with Probe = effect Probe {
+        ask() -> int { seven() }
+    } {
+        Probe.ask()
+    }
+    println("${got}")
+}

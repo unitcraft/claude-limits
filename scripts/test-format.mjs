@@ -209,6 +209,17 @@ test('order is session, all, then models alphabetically — and is stable', () =
   assert.equal(given[0].model, 'Opus', 'sorting must not mutate the caller array');
 });
 
+test('monthly pool rows keep the backend order: plan, add-on, campaign grants', () => {
+  const given = [
+    { kind: 'monthly', model: 'plan', label: 'month (plan)' },
+    { kind: 'monthly', model: 'add-on', label: 'month (add-on)' },
+    { kind: 'monthly', model: 'SOTA Exclusive Credits', label: 'month (SOTA Exclusive Credits)' },
+    { kind: 'weekly_scoped', model: 'Opus' },
+  ];
+  assert.deepEqual(sortLimits(given).map((l) => l.label || rowLabel(l)),
+    ['Opus 7d', 'month (plan)', 'month (add-on)', 'month (SOTA Exclusive Credits)']);
+});
+
 test('locked is red at any percent', () => {
   assert.equal(severityOf({ percent: 40, severity: 'normal', locked_reason: 'usage_limit_reached' }), 'critical');
   assert.equal(severityOf({ percent: 95, severity: 'warning' }), 'warning');

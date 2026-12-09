@@ -1,0 +1,18 @@
+// F: THE SHAPE THAT BIT claude-limits (fetch_test.nv, 2026-12-07) -- the same
+// read inside a test block.
+module main
+
+const K = 7
+
+type Probe effect {
+    ask() -> int
+}
+
+test "a constant read in the body of an effect handler, in a test" {
+    ro got = with Probe = effect Probe {
+        ask() -> int { K }
+    } {
+        Probe.ask()
+    }
+    assert(got == 7)
+}

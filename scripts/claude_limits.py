@@ -107,6 +107,7 @@ CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"   # what the Code
 ZCODE_BASE_URL = "https://zcode.z.ai"          # the desktop app's endpoint origin ($ZCODE_BASE_URL)
 ZCODE_QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit"   # the PAID plan's windows ($ZCODE_QUOTA_URL)
 ZCODE_PLAN_PATH = "/api/v1/zcode-plan/billing/current"   # plan name and end date, jwt only
+ZCODE_LOGIN_URL = "https://api.z.ai/api/auth/z/login"   # the login's token -> the plan's ($ZCODE_LOGIN_URL)
 DEFAULT_INTERVAL = 300
 MIN_INTERVAL = 60
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -892,20 +893,89 @@ def zcode_secret():
             f"{getpass.getuser()}")
 
 
-def zcode_decrypt(value, secret):
-    """One credentials.json value -> plaintext. Plain strings pass through;
-    enc:v1 values are decrypted and must authenticate. A value under another
-    enc: scheme (the app's enc:v2, its key in the system keyring -- measured
-    2026-11-12, plan 01.8) raises BY NAME instead of passing through."""
+def zcode_os_key(path):
+    """Read ZCode's existing Windows keyring entry; never create or modify it."""
+    if sys.platform != "win32":
+        raise ValueError("ZCode OS keyring is currently supported on Windows only")
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Credential(c.Structure):
+        _fields_ = [("flags", w.DWORD), ("type", w.DWORD),
+                    ("target", w.LPWSTR), ("comment", w.LPWSTR),
+                    ("written", w.FILETIME), ("size", w.DWORD),
+                    ("blob", c.POINTER(c.c_ubyte)), ("persist", w.DWORD),
+                    ("count", w.DWORD), ("attributes", c.c_void_p),
+                    ("alias", w.LPWSTR), ("user", w.LPWSTR)]
+
+    api = c.WinDLL("advapi32", use_last_error=True)
+    api.CredReadW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD,
+                              c.POINTER(c.POINTER(Credential))]
+    api.CredReadW.restype = w.BOOL
+    api.CredFree.argtypes = [c.c_void_p]
+    account = hashlib.sha256(str(Path(path).resolve()).encode("utf-8")).hexdigest()
+    entry = c.POINTER(Credential)()
+    if not api.CredReadW(account + ".ZCode Credential Encryption", 1, 0, c.byref(entry)):
+        raise ValueError("ZCode OS key unavailable; run under the same Windows user as ZCode")
+    try:
+        password = c.string_at(entry.contents.blob, entry.contents.size).decode("utf-16-le")
+        if len(password) != 43 or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for ch in password):
+            raise ValueError("invalid ZCode OS key")
+        return base64.urlsafe_b64decode(password + "=")
+    finally:
+        api.CredFree(entry)
+
+
+def zcode_v2_key(source, path):
+    if source == "os":
+        return zcode_os_key(path)
+    if source != "env":
+        raise ValueError("invalid ZCode credential key source")
+    secret = os.environ.get("ZCODE_CREDENTIAL_SECRET")
+    secret_file = os.environ.get("ZCODE_CREDENTIAL_SECRET_FILE")
+    # The home's own file names ITS key: several homes on one machine are each
+    # sealed under their own, which one environment variable cannot say.
+    if path is not None and (own := Path(path).parent / "credential-secret").is_file():
+        secret, secret_file = None, own
+    if secret and secret_file:
+        raise ValueError("set only one ZCode credential secret source")
+    if not secret:
+        try:
+            secret = Path(secret_file or Path(path).parent / "credential-secret").read_text(encoding="utf-8")
+        except OSError:
+            raise ValueError("ZCode credential secret file unavailable") from None
+        if not 32 <= len(secret.encode("utf-8")) <= 4096:
+            raise ValueError("invalid ZCode credential secret file")
+    return hashlib.sha256(secret.encode("utf-8")).digest()
+
+
+def zcode_decrypt(value, secret, path=None):
+    """Authenticate v1/v2 credentials without writing the store or keyring.
+
+    V2 binds the ciphertext to its key source and SHA-256 fingerprint. The
+    path identifies the OS keyring entry, exactly as in ZCode's system cipher.
+    """
     if not isinstance(value, str) or not value.startswith("enc:"):
         return value
-    if not value.startswith("enc:v1:"):
+    key = hashlib.sha256(secret.encode("utf-8")).digest()
+    if value.startswith("enc:v2:"):
+        parts = value.split(":")
+        if len(parts) != 5 or len(parts[3]) != 24 or any(ch not in "0123456789abcdef" for ch in parts[3]):
+            raise ValueError("malformed enc:v2 credential")
+        if path is None:
+            raise ValueError("enc:v2 requires the credentials file path")
+        key = zcode_v2_key(parts[2], path)
+        if hashlib.sha256(key).hexdigest()[:24] != parts[3]:
+            raise ValueError("ZCode credential key fingerprint mismatch")
+        body = parts[4]
+    elif value.startswith("enc:v1:"):
+        body = value[7:]
+    else:
         scheme = value.split(":", 2)[1] if value.count(":") >= 2 else "unknown"
         raise ValueError(f"store uses enc:{scheme}, not supported yet")
-    iv_b64, tag_b64, ct_b64 = value[7:].split(".")
+    iv_b64, tag_b64, ct_b64 = body.split(".")
     def raw(b):
         return base64.urlsafe_b64decode(b + "=" * (-len(b) % 4))
-    key = hashlib.sha256(secret.encode("utf-8")).digest()
     return _gcm_decrypt(key, raw(iv_b64), raw(ct_b64), raw(tag_b64)).decode("utf-8")
 
 
@@ -926,13 +996,13 @@ def zcode_login_of(f, home_label=None):
                 "jwt": None, "access": None, "home": home}
     secret = zcode_secret()
     try:
-        jwt = zcode_decrypt(creds.get("zcodejwttoken"), secret)
-        access = zcode_decrypt(creds.get("oauth:zai:access_token"), secret)
-        info = json.loads(zcode_decrypt(creds.get("oauth:zai:user_info"), secret))
+        jwt = zcode_decrypt(creds.get("zcodejwttoken"), secret, f)
+        access = zcode_decrypt(creds.get("oauth:zai:access_token"), secret, f)
+        info = json.loads(zcode_decrypt(creds.get("oauth:zai:user_info"), secret, f))
     except (ValueError, TypeError) as e:
-        # The unsupported-scheme refusal is its own message: the wrong-secret advice
-        # would be a lie for it (task 036).
-        error = (str(e) if "not supported yet" in str(e)
+        # V2 has distinct keyring, secret-file, fingerprint and format failures;
+        # preserve the cause instead of suggesting a different v1 secret.
+        error = (str(e) if "not supported yet" in str(e) or any(isinstance(v, str) and v.startswith("enc:v2:") for v in creds.values())
                  else f"credentials will not decrypt ({e}): wrong ZCODE_CREDENTIAL_SECRET?")
         return {"name": "zcode", "label": label, "error": error,
                 "jwt": None, "access": None, "home": home}
@@ -1068,14 +1138,67 @@ def zcode_base_url():
     return base or ZCODE_BASE_URL
 
 
+def zcode_is_login_token(access):
+    """True of the token a NEWER login keeps in the store: a jwt that names no
+    `api_key`. The quota endpoint refuses it ("token expired or incorrect", measured
+    2026-12-07 on two fresh profiles); the app does not send it either -- it exchanges
+    it first (see `zcode_bearer`). Anything that is not such a jwt is sent as it is:
+    the older store keeps the plan's own token under the same name."""
+    parts = access.split(".")
+    if len(parts) != 3:
+        return False
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except (ValueError, TypeError):
+        return False
+    return isinstance(claims, dict) and "api_key" not in claims
+
+
+class ZcodeLoginRejected(ValueError):
+    """api.z.ai refused the login's token: it lives ONE HOUR (measured 2026-12-07),
+    and nothing here renews it -- the app does, and rewrites the store when it does."""
+
+
+# The plan's token per (account, login token), for this process only. Never written:
+# the rule about ZCode's directories holds for a token the app itself keeps in memory.
+_zcode_project_tokens = {}
+
+
+def zcode_bearer(login):
+    """What the quota request carries. The store's token when it is the plan's own;
+    else the token `POST /api/auth/z/login` hands back for it -- the exchange the app
+    performs before its first request (its `project-access-token`). The answer lives
+    for months (expires_in 15552000), so it is kept until the store's token changes."""
+    access = login["access"]
+    if not zcode_is_login_token(access):
+        return access
+    key = (login["name"], access)
+    if key not in _zcode_project_tokens:
+        req = urllib.request.Request(
+            os.environ.get("ZCODE_LOGIN_URL", "").strip() or ZCODE_LOGIN_URL,
+            data=json.dumps({"token": access}).encode("utf-8"),
+            headers={"User-Agent": "claude-limits", "Accept": "application/json",
+                     "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            reply = json.loads(r.read().decode("utf-8"))
+        token = (reply.get("data") or {}).get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ZcodeLoginRejected(str(reply.get("msg") or "named no access_token"))
+        _zcode_project_tokens[key] = token
+    return _zcode_project_tokens[key]
+
+
 def fetch_zcode_quota(login):
     """The PAID plan's windows (the app's "Usage remaining": 5 hours, weekly).
-    ONE bearer -- the OAuth access token -- and it is the token the credentials
-    file holds, so this works from outside (unlike billing/balance, whose fresh
-    jwt only the app has, plan 01.8, amendment 2026-10-31)."""
+    ONE bearer -- the token `zcode_bearer` names -- and it comes from the credentials
+    file with one request at most, so this works from outside (unlike
+    billing/balance, whose fresh jwt only the app has, plan 01.8, amendment
+    2026-10-31)."""
     req = urllib.request.Request(
         os.environ.get("ZCODE_QUOTA_URL", "").strip() or ZCODE_QUOTA_URL,
-        headers={"Authorization": "Bearer " + login["access"],
+        headers={"Authorization": "Bearer " + zcode_bearer(login),
                  "User-Agent": "claude-limits", "Accept": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -1204,23 +1327,89 @@ def qoder_base_url():
     return base or QODER_BASE_URL
 
 
+def _qoder_reset_epoch(ms):
+    """Epoch seconds from the wire's ms; None when it is not a moment. Epoch ms
+    sits above 1e11 until the year 5138, seconds below it."""
+    if isinstance(ms, (int, float)) and ms > 0:
+        return int(ms / 1000) if ms > 100_000_000_000 else int(ms)
+    return None
+
+
+def _qoder_fraction(pkg):
+    """A package's share 0..1: the wire's `percentage`, else used/total."""
+    pct = pkg.get("percentage")
+    if isinstance(pct, (int, float)):
+        return float(pct)
+    used, total = pkg.get("used"), pkg.get("total")
+    if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+        return used / total
+    return None
+
+
+def _qoder_title(pkg):
+    """A campaign package's human name: the `title` label's en-US text (the live
+    wire carries "SOTA Exclusive Credits" in valueI18n and a slug in value),
+    else the raw `name`."""
+    def text(label):
+        i18n = label.get("valueI18n")
+        if isinstance(i18n, dict):
+            en = i18n.get("en-US")
+            if isinstance(en, str) and en.strip():
+                return en.strip()
+        value = label.get("value")
+        return value.strip() if isinstance(value, str) else ""
+    for label in pkg.get("displayLabels") or []:
+        if isinstance(label, dict) and label.get("dimension") == "title":
+            name = text(label)
+            if name:
+                return name
+    name = pkg.get("name")
+    return name.strip() if isinstance(name, str) and name.strip() else "package"
+
+
 def qoder_rows_of(usage):
-    """One row, "quota": the SUM the API reports (totalUsagePercentage, a
-    FRACTION 0..1, usageType "credits" -- the live wire, measured 2026-11-12)
-    against the plan's month; no package breakdown (userQuota, addOnQuota,
-    dedicatedResourcePackages are not read) -- the owner's word (2026-11-12).
-    reset = expiresAt (epoch ms). A reply whose code is not 0 is an error
+    """One row per PACKAGE (owner's correction, 2026-11-18): Qoder's own
+    "My usage" shows Plan Credits, Add-on Credits and the campaign grants
+    separately, while `totalUsagePercentage` is the sum over the pools -- it hid
+    an 83%-spent add-on. `userQuota` -> "month (plan)", `addOnQuota` ->
+    "month (add-on)", each `dedicatedResourcePackages` entry ->
+    "month (<title>)" with its OWN expiry (a grant ends on its own date). The
+    models keep separate forecast series, like Kimi's month total and its code
+    share. A reply that names no package falls back to the old single "quota"
+    row from totalUsagePercentage. A reply whose code is not 0 is an error
     shape, not a usage shape: no rows."""
     if not isinstance(usage, dict) or usage.get("code", 0) != 0:
+        return
+    reset = _qoder_reset_epoch(usage.get("expiresAt"))
+
+    def row(kind, pkg, epoch):
+        pct = _qoder_fraction(pkg)
+        if pct is None:
+            return None
+        iso = datetime.fromtimestamp(epoch, timezone.utc).isoformat() if epoch else None
+        return (kind, pct * 100.0, None, local_time(iso), epoch)
+
+    found = False
+    for key, kind in (("userQuota", "month (plan)"), ("addOnQuota", "month (add-on)")):
+        pkg = usage.get(key)
+        if isinstance(pkg, dict):
+            r = row(kind, pkg, reset)
+            if r is not None:
+                found = True
+                yield r
+    for pkg in usage.get("dedicatedResourcePackages") or []:
+        if not isinstance(pkg, dict):
+            continue
+        epoch = _qoder_reset_epoch(pkg.get("expiresAt"))
+        r = row(f"month ({_qoder_title(pkg)})", pkg, epoch if epoch is not None else reset)
+        if r is not None:
+            found = True
+            yield r
+    if found:
         return
     pct = usage.get("totalUsagePercentage")
     if not isinstance(pct, (int, float)):
         return
-    reset_ms = usage.get("expiresAt")
-    reset = None
-    if isinstance(reset_ms, (int, float)) and reset_ms > 0:
-        # Epoch ms on the wire; a seconds value sits below 1e11 until 5138.
-        reset = int(reset_ms / 1000) if reset_ms > 100_000_000_000 else int(reset_ms)
     iso = datetime.fromtimestamp(reset, timezone.utc).isoformat() if reset else None
     yield ("quota", float(pct) * 100.0, None, local_time(iso), reset)
 
@@ -1380,8 +1569,28 @@ def kinded(items):
     return out
 
 
+def foldered(items):
+    """The settings file's `[[folders]]` -> the same (path, kind, children) triples
+    `kinded` gives. The Nova server reads this table (`src/config.nv`), and the two
+    implementations are meant to see the same accounts: until 2026-12-08 the script
+    ignored it, so a profile added in the settings appeared on the page and not in
+    the terminal. A folder carries no kind -- the layout is told by content, as the
+    server does (`auto`)."""
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            sys.exit(f"cannot read folders entry {item!r}; use [[folders]] with path = \"...\"")
+        if set(item) - {"path"}:
+            sys.exit(f"folders entry {item!r} has unknown keys "
+                     f"{sorted(set(item) - {'path'})}; the table takes path only "
+                     "(a kind belongs to accounts: { dir, kind })")
+        out.append((item["path"], "auto", False))
+    return out
+
+
 def dirs_from(args, config):
-    """(dir, kind) pairs from the command line or the config file."""
+    """(dir, kind) pairs from the command line or the config file. Both tables of the
+    settings are read: `accounts` (a kind per entry) and `[[folders]]` (by content)."""
     if args.parent:
         return dedupe((d, "auto") for d in children_of(args.parent))
     if args.dirs:
@@ -1389,6 +1598,8 @@ def dirs_from(args, config):
     entries = []
     for path, kind, children in kinded(config.get("accounts") or []):
         entries += [(d, kind) for d in children_of(path)] if children else [(path, kind)]
+    for path, kind, _children in foldered(config.get("folders") or []):
+        entries.append((path, kind))
     if not entries:
         entries = [(d, "auto") for d in env_dirs()]
     return dedupe(entries)
@@ -1692,8 +1903,10 @@ def kind_class_of(kind):
         # (zcode_log_window_seconds); the class only picks the forecast mode.
         return "monthly"
     if k == "quota":
-        # The Qoder row (task 035): one cumulative percent over the plan's
-        # month (usageType "credits"), reset = expires_at -- the month class.
+        # The Qoder fallback row for a reply without packages (task 035): one
+        # cumulative percent over the plan's month (usageType "credits"),
+        # reset = expires_at -- the month class. The current package rows are
+        # "month (plan)" / "month (add-on)" and ride the month prefix above.
         return "monthly"
     return None
 
@@ -2377,6 +2590,9 @@ def snapshot(dirs, paint, bar_style, offline_dir=None, refresher=None, kimi_refr
                     next_try[series] = now + (wait or MIN_INTERVAL)
                 asked = f"server asks to wait {wait} s" if wait else "no Retry-After given"
                 head, msg = paint.unknown(login["label"]), f"HTTP 429: too many requests; {asked}"
+            elif isinstance(e, ZcodeLoginRejected):
+                head, msg = (paint.dead(login["label"]),
+                             f"login token expired ({e}); start ZCode once under this profile")
             elif isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
                 head, msg = (paint.dead(login["label"]),
                              f"HTTP {e.code}: token rejected; start ZCode once to refresh it")
@@ -2508,11 +2724,13 @@ def snapshot(dirs, paint, bar_style, offline_dir=None, refresher=None, kimi_refr
             if last_good is not None and series in last_good:
                 print_stale_rows(last_good[series], paint, bar_style)
             continue
-        # ONE row, the SUM (the owner's word, 2026-11-12): totalUsagePercentage,
-        # a fraction 0..1, against the plan's month; the reply's non-zero code is
-        # an error shape, not a usage shape -- qoder_rows_of reads nothing from
-        # one, so the gate refuses it BEFORE the live paint, and the stale rows
-        # above stay (the same rule the Nova parser follows).
+        # ONE row per PACKAGE (owner's correction, 2026-11-18): Plan Credits and
+        # Add-on Credits as Qoder shows them, each a fraction of its own pool;
+        # the summed totalUsagePercentage is only the fallback for a reply
+        # without packages. A non-zero code is an error shape, not a usage
+        # shape -- qoder_rows_of reads nothing from one, so the gate refuses
+        # it BEFORE the live paint, and the stale rows above stay (the same
+        # rule the Nova parser follows).
         if usage.get("code") not in (0, None):
             print("\n" + paint.unknown(login["label"]))
             print(f"  server error code {usage.get('code')}: {(usage.get('msg') or '').strip()[:160]}")
@@ -2685,6 +2903,8 @@ def main(argv):
             wait = max(interval, backoff)
             if wait > interval:
                 print(f"\nbacking off: next snapshot in {wait} s")
+            else:
+                print(f"\nwaiting {wait} s until next snapshot; Ctrl+C to stop")
             sys.stdout.flush()
             time.sleep(wait)
     except KeyboardInterrupt:

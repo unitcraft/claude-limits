@@ -13,7 +13,7 @@ import std.encoding.base64.{Base64}
 import zcode_home.{ZcodeLogin, zcode_logins_at, read_zcode_jwt, read_zcode_access}
 import claude_limits.usage.zcode_cipher.{gcm_encrypt, zcode_key}
 import claude_limits.accounts.discover.{Dirs}
-import claude_limits.accounts.login.{Creds}
+import claude_limits.accounts.login.{Creds, Secret}
 
 const SECRET = "test-secret"
 
@@ -67,6 +67,10 @@ fn store_text(jwt_plain str) -> str =>
 
 const LOG_LINE = "[2026-10-31 11:31:56] [usage-stats] billing/balance 请求完成 {\"balanceCount\":1,\"payload\":{\"code\":0,\"data\":{\"server_time\":1793435515,\"plans\":[{\"user_plan_id\":\"upl_1\",\"plan_id\":\"zcode-v3-start-plan\",\"name\":\"ZCODE TEST PLAN\",\"priority\":101,\"status\":\"active\",\"ends_at\":1793581200}],\"balances\":[{\"user_plan_id\":\"upl_1\",\"plan_id\":\"zcode-v3-start-plan\",\"total_units\":500000000,\"used_units\":250000000,\"period_start\":1793400212,\"period_end\":1793581200,\"expires_at\":1793581200}]}}}"
 
+/// The complete store under another secret, the way a profile folder keeps it.
+fn store_under(secret str) -> str =>
+    "{\"zcodejwttoken\":\"${enc_under("jwt-part-a.jwt-part-b.jwt-part-c", secret)}\",\"oauth:zai:access_token\":\"${enc_under("access-jwt", secret)}\",\"oauth:zai:user_info\":\"${enc_under(user_info(), secret)}\"}"
+
 fn file_text(path str) -> str {
     if path == "/h/zcode/v2/credentials.json" { return store_text("jwt-part-a.jwt-part-b.jwt-part-c") }
     if path == "/h/zcode/v2/logs/2026-10-31.log" { return LOG_LINE }
@@ -77,6 +81,12 @@ fn file_text(path str) -> str {
     if path == "/h/partial/v2/credentials.json" {
         return "{\"zcodejwttoken\":\"${enc("jwt")}\",\"oauth:zai:access_token\":\"\"}"
     }
+    // A PROFILE'S home (2026-12-07): sealed under its own secret, which rides in
+    // `credential-secret` beside the store -- not in the machine-wide environment.
+    if path == "/h/own/v2/credentials.json" { return store_under("own-secret") }
+    if path == "/h/own/v2/credential-secret" { return "own-secret\n" }
+    if path == "/h/notown/v2/credentials.json" { return store_under("own-secret") }
+    if path == "/h/notown/v2/credential-secret" { return "   " }
     if path == "/h/v2/v2/credentials.json" {
         // The app's enc:v2 store (task 036): every value sealed under the OS
         // keyring's key. The blob's shape is synthetic -- nothing here decrypts.
@@ -89,15 +99,16 @@ fn file_text(path str) -> str {
 fn zc_log_names(path str) -> []str =>
     if path == "/h/zcode/v2/logs" || path == "/h/v2/v2/logs" { ["2026-10-31.log"] } else { [] }
 
-fn on_store(path str) -> bool => path == "/h/zcode/v2/credentials.json" || path == "/h/wrong/v2/credentials.json" || path == "/h/partial/v2/credentials.json" || path == "/h/zcode/v2/logs/2026-10-31.log" || path == "/h/v2/v2/credentials.json" || path == "/h/v2/v2/logs/2026-10-31.log"
+fn on_store(path str) -> bool => path == "/h/zcode/v2/credentials.json" || path == "/h/wrong/v2/credentials.json" || path == "/h/partial/v2/credentials.json" || path == "/h/own/v2/credentials.json" || path == "/h/own/v2/credential-secret" || path == "/h/notown/v2/credentials.json" || path == "/h/notown/v2/credential-secret" || path == "/h/zcode/v2/logs/2026-10-31.log" || path == "/h/v2/v2/credentials.json" || path == "/h/v2/v2/logs/2026-10-31.log"
 
 fn on_disk[T](body fn() Dirs Creds -> T) -> T =>
     with Dirs = effect Dirs {
         list(path) -> []str { zc_log_names(path) }
         exists(path) -> bool { on_store(path) }
-        is_dir(path) -> bool { path == "/h/zcode" || path == "/h/wrong" || path == "/h/partial" || path == "/h/none" }
+        is_dir(path) -> bool { path == "/h/zcode" || path == "/h/wrong" || path == "/h/partial" || path == "/h/none" || path == "/h/own" || path == "/h/notown" }
     } {
         with Creds = effect Creds {
+            zcode_os_key(path) -> str { "" }
             read(path) -> str { file_text(path) }
         } {
             body()
@@ -128,6 +139,25 @@ test "a complete store: named by the lowered e-mail of the decrypted user_info" 
     assert(got[0].burn_span_sec == 1793581200 - 1793400212)
 }
 
+test "a home's own credential-secret names its key, ahead of the machine-wide secret" {
+    ro got = found("/h/own")
+    assert(got.len() == 1)
+    assert(got[0].name == "me@example.com")
+    assert(got[0].has_token)
+    assert(got[0].broken == "")
+    // The poll's two readers open the same store under the same file.
+    ro s = SECRET
+    ro jwt = on_disk(fn() Dirs Creds -> Option[Secret] => read_zcode_jwt("/h/own/v2/credentials.json", s))
+    assert(jwt.is_some())
+}
+
+test "a blank credential-secret is no file: the machine-wide secret is used, and the mismatch shows" {
+    ro got = found("/h/notown")
+    assert(got.len() == 1)
+    assert(!got[0].has_token)
+    assert(got[0].broken.starts_with("credentials will not decrypt"))
+}
+
 test "a folder with no v2/credentials.json is not a home" {
     assert(found("/h/none").len() == 0)
 }
@@ -152,7 +182,7 @@ test "an enc:v2 store says so BY NAME, and the burn still rides from the log" {
     assert(got[0].name == "zcode")
     assert(!got[0].has_token)
     // The exact reason, not the generic "no complete login" (task 036).
-    assert(got[0].broken == "store uses enc:v2, not supported yet")
+    assert(got[0].broken == "malformed input")
     // The bypass is alive: percent, reset and plan name are the app's own log,
     // which does not need the store to open (task 036).
     assert(got[0].burn)

@@ -85,42 +85,45 @@ fn secret_shaped(run str) -> bool {
 /// A run as it goes to the file. Dots at its end are the sentence's, not the token's:
 /// `... rejected ${token}.` must not shelter the token behind the full stop.
 fn judged(run str, after_bearer bool) -> str {
-    mut core = run
-    mut dots = ""
-    loop {
-        match core.strip_suffix(".") {
-            Some(rest) => {
-                core = rest
-                dots = "${dots}."
-            }
-            None => break
-        }
-    }
-    if after_bearer || secret_shaped(core) { return "${REDACTED}${dots}" }
+    ro bytes = run.bytes()
+    mut end = bytes.len()
+    // A trailing '.' is ASCII, so the byte offset is a char boundary.
+    while end > 0 && bytes[end - 1] == 46 { end -= 1 }
+    ro core = run[..end]
+    if after_bearer || secret_shaped(core) { return "${REDACTED}${run[end..]}" }
     run
 }
 
 /// `text` with every secret-shaped run replaced, and line breaks turned into spaces.
 export fn scrub(text str) -> str {
-    mut out = ""
-    mut run = ""
+    consume out = StringBuilder.new()
+    consume run = StringBuilder.new()
+    mut run_open = false
     mut after_bearer = false
     for c in text.chars() {
         if is_word(c) {
-            run = "${run}${c}"
+            run.append(c)
+            run_open = true
         } else {
-            if run != "" {
-                out = "${out}${judged(run, after_bearer)}"
+            if run_open {
+                ro piece = run.clone().into_str()
+                out.append(judged(piece, after_bearer))
+                run.truncate(0)
+                run_open = false
                 after_bearer = false
-                run = ""
             }
             // `Bearer <token>`: whatever follows the word is the token.
             if c == ' ' && out.ends_with("Bearer") { after_bearer = true }
             ro plain = if c == '\n' || c == '\r' { ' ' } else { c }
-            out = "${out}${plain}"
+            out.append(plain)
         }
     }
-    if run != "" { out = "${out}${judged(run, after_bearer)}" }
+    if run_open {
+        ro tail = run.into_str()
+        out.append(judged(tail, after_bearer))
+    } else {
+        ro _ = run.into_str()
+    }
     out
 }
 
@@ -154,11 +157,18 @@ export fn older_number(base_name str, entry str) -> int {
     n
 }
 
+/// The name after the last separator -- `dir_of` spells a bare name's directory `.`,
+/// so the length of the directory is no measure of where the name starts.
 fn file_name(path str, windows bool) -> str {
-    ro dir = dir_of(path, windows)
-    if dir == path { return path }
-    ro cut = dir.byte_len() + 1
-    path.split_at(cut).1
+    ro after_slash = match path.rsplit_once("/") {
+        Some((_, tail)) => tail
+        None => path
+    }
+    if !windows { return after_slash }
+    match after_slash.rsplit_once("\\") {
+        Some((_, tail)) => tail
+        None => after_slash
+    }
 }
 
 /// Shift the files by one and delete what falls out of `KEEP_FILES`, including files

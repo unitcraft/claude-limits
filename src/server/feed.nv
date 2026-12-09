@@ -57,7 +57,7 @@ import claude_limits.model.store.{Snapshot}
 import std.concurrency.nvchan.{ChanRx}
 import claude_limits.window.{Window}
 import claude_limits.usage.kimi.{round_percent}
-import claude_limits.model.snapshot.{AccountState, SeverityBounds, stale_message, rate_limited_badge, network_badge}
+import claude_limits.model.snapshot.{AccountState, SeverityBounds, stale_message, rate_limited_badge, network_badge, error_401_message}
 import claude_limits.usage.outcome.{Outcome}
 import claude_limits.usage.poller.{PollTarget, PollLog, poll_once}
 import claude_limits.usage.parse.{PollOutcome, moment_iso}
@@ -75,14 +75,14 @@ export fn kimi_path() -> str => "/coding/v1/usages"
 
 fn hex16(h u64) -> str {
     ro digits = "0123456789abcdef"
-    mut out = ""
+    consume sb = StringBuilder.new()
     mut shift = 60
     while shift >= 0 {
         ro nib = ((h >> (shift as u64)) & 0xf) as int
-        out = "${out}${digits[nib..nib + 1]}"
+        sb.append(digits[nib..nib + 1])
         shift -= 4
     }
-    out
+    sb
 }
 
 fn fnv_of(text str) -> u64 {
@@ -212,6 +212,20 @@ fn cred_of(dirs []LoginDir, path str) -> str {
         if d.path == path && d.credentials != "" { return d.credentials }
     }
     ""
+}
+
+/// The outcome's message, with the SERVICE named. The shared 401 text says "start Claude
+/// Code", and on a ZCode card that is advice for a program the login does not belong to
+/// (seen live 2026-12-08: a ZCode profile whose login token was an hour old).
+/// The words are `snapshot`'s MSG_401, spelled here because a private const does not
+/// cross a module and an exported one loses its prefix.
+fn advice_for(f Found, message str) -> str {
+    if message != error_401_message() { return message }
+    if f.codex { return "token rejected (401) · start Codex under this login" }
+    if f.zcode { return "token rejected (401) · start ZCode under this login" }
+    if f.qoder { return "token rejected (401) · start Qoder under this login" }
+    if f.kimi { return "token rejected (401) · start Kimi Code under this login" }
+    message
 }
 
 /// Every account in the configured folders, grouped by e-mail (plan 01 §0).
@@ -640,7 +654,7 @@ export fn poll_round(found []Found, before []Known, now_ms int, next_ms int, zon
                 } else {
                     ro kept = prev_polled(p)
                     ro kept_plan = if plan.is_some() { plan } else { prev_plan(p) }
-                    ro msg = if r.outcome.state == AccountState.Unknown { unknown_message(r.outcome, now_ms, kept, zone) } else { r.outcome.message }
+                    ro msg = if r.outcome.state == AccountState.Unknown { unknown_message(r.outcome, now_ms, kept, zone) } else { advice_for(f, r.outcome.message) }
                     // A logged burn is knowledge from THIS machine, not from the failed
                     // request: it stands even when the poll did not (plan 01.8).
                     mut kept_windows = prev_windows(p)

@@ -208,6 +208,9 @@ export type LimitView value {
     /// `elapsed_share`.
     elapsed_share_hundredths int
     forecast Option[ForecastView]
+    /// A bonus pool (top-up, campaign grant): shown as its own row, never counted by
+    /// the account plaque or the global worst.
+    bonus bool
 }
 
 /// The single worst row across all accounts, or absent when there is nothing to

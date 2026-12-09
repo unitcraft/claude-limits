@@ -74,27 +74,29 @@ export fn severity_of(w Window, th SeverityBounds) -> Severity {
 }
 
 /// Is any window of this account at 100 %? (01.1 §3.2: the red panel appears at 100 %
-/// even with no `locked_reason`, and the caption differs.)
+/// even with no `locked_reason`, and the caption differs.) A bonus pool is shown but
+/// does not raise the panel: the purchased plan decides (`Window.bonus`).
 export fn at_100(windows []Window) -> bool {
     for w in windows {
-        if w.percent >= 100 { return true }
+        if !w.bonus && w.percent >= 100 { return true }
     }
     false
 }
 
-/// Is any window locked by the server?
+/// Is any window locked by the server? Bonus pools are excluded, as for `at_100`.
 export fn locked(windows []Window) -> bool {
     for w in windows {
-        if w.locked_reason != "" { return true }
+        if !w.bonus && w.locked_reason != "" { return true }
     }
     false
 }
 
-/// The worst severity across the account's windows — what the tray icon and the
-/// footer summary read.
+/// The worst severity across the account's non-bonus windows — what the tray icon
+/// and the footer summary read.
 export fn worst(windows []Window, th SeverityBounds) -> Severity {
     mut acc = Normal
     for w in windows {
+        if w.bonus { continue }
         ro s = severity_of(w, th)
         if rank(s) > rank(acc) { acc = s }
     }

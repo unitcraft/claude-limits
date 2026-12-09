@@ -185,9 +185,11 @@ fn shortest(n int, digits int) -> str {
     }
     ro sign = if neg { "-" } else { "" }
     if width == 0 { return "${sign}${abs / scale}.0" }
-    mut text = "${frac}"
-    while text.byte_len() < width { text = "0${text}" }
-    "${sign}${abs / scale}.${text}"
+    ro frac_text = "${frac}"
+    consume sb = StringBuilder.new()
+    if frac_text.byte_len() < width { sb.append_repeat("0", width - frac_text.byte_len()) }
+    sb.append(frac_text)
+    "${sign}${abs / scale}.${sb.into_str()}"
 }
 
 /// The retired `dto.pii_path`, verbatim: the references below need it, and the
@@ -336,17 +338,17 @@ fn sample_snapshot() -> SnapshotView {
                 percent: 12, severity: "ok", server_severity: "", locked: false,
                 locked_reason: "", active: true, resets_at: "2026-09-06T20:50:00Z",
                 seconds_left: 9600, reset_label: "20:50 (2h 40m)", window_sec: 18000,
-                elapsed_share_hundredths: 79, forecast: Some(calm) },
+                elapsed_share_hundredths: 79, forecast: Some(calm), bonus: false },
             LimitView{ account_id: "a1", kind: "weekly_scoped", model: "Fable", label: "Fable 7d",
                 percent: 74, severity: "warning", server_severity: "warning", locked: false,
                 locked_reason: "", active: false, resets_at: "2026-09-09T10:00:00Z",
                 seconds_left: 230000, reset_label: "Tue 13:00 (2d 16h)", window_sec: 604800,
-                elapsed_share_hundredths: 7, forecast: Some(fc) },
+                elapsed_share_hundredths: 7, forecast: Some(fc), bonus: false },
             LimitView{ account_id: "a2", kind: "weekly_all", model: "", label: "week 7d",
                 percent: 100, severity: "critical", server_severity: "critical", locked: true,
                 locked_reason: "usage_limit_reached", active: false, resets_at: "2026-09-10T00:00:00Z",
                 seconds_left: 0, reset_label: "now", window_sec: 604800,
-                elapsed_share_hundredths: 100, forecast: None },
+                elapsed_share_hundredths: 100, forecast: None, bonus: false },
         ],
     }
 }

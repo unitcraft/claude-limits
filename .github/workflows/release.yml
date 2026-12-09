@@ -1,11 +1,12 @@
 # release — claude-limits.exe for Windows, built on a `v*` tag, left as a DRAFT release.
 #
-# The build steps are ci.yml's, copied (same NOVA_REF, same DUCKDB_TAG, same cache keys,
-# so a release build on a warm cache costs minutes, and the DuckDB cache ci.yml saved is
-# reused). Differences, deliberately: the package suite, the page checks and the guards
-# are NOT rerun (ci.yml runs them on every push to main -- tag a commit that is green
-# there); and the end is a zip + SHA256SUMS.txt + a draft release instead of a smoke.
-# Keep NOVA_REF / DUCKDB_TAG equal to ci.yml's when either is bumped (no guard compares them).
+# The build steps are ci.yml's, copied (same nova-oracle release, same DUCKDB_TAG, same
+# cache keys, so a release build on a warm cache costs minutes, and the DuckDB cache
+# ci.yml saved is reused). Differences, deliberately: the package suite, the page checks
+# and the guards are NOT rerun (ci.yml runs them on every push to main -- tag a commit
+# that is green there); and the end is a zip + SHA256SUMS.txt + a draft release instead
+# of a smoke. The compiler version lives in `scripts/nova_run.py` (ORACLE) for both
+# workflows; keep DUCKDB_TAG equal to ci.yml's when it is bumped (no guard compares them).
 #
 # Nothing is published by this workflow: the release is a draft, and the owner presses
 # "Publish". A manual run (workflow_dispatch) has no tag; it makes the draft `v<version>`
@@ -19,7 +20,7 @@ on:
   workflow_dispatch:
 
 env:
-  NOVA_REF: 5cdd2bc504ba599cea589590d37fb7339ec56370
+  NOVA_RELEASE_DIR: ${{ github.workspace }}/nova-oracle
   DUCKDB_TAG: v0.2.2
 
 permissions:
@@ -38,13 +39,20 @@ jobs:
         with:
           path: pkg
 
-      - name: Checkout nova (compiler, runtime, std)
-        uses: actions/checkout@v4
-        with:
-          repository: nv-lang/nova
-          ref: ${{ env.NOVA_REF }}
-          path: nova
-          submodules: recursive
+      # The wrapper is ASKED for the URL and the SHA-256 rather than a second copy of
+      # them living here: the two would drift at the first bump. The archive is checked
+      # against the sum before anything from it runs.
+      - name: The nova compiler (release)
+        run: |
+          # `tr -d '\r'`: python on Windows ends its line with CR, and `sha256sum -c`
+          # reads the carriage return as part of the sum (the first run failed here).
+          IFS=$'\t' read -r url sha < <(python pkg/scripts/nova_run.py --release | tr -d '\r')
+          echo "$url"
+          curl -fsSL -o nova.zip "$url"
+          echo "$sha *nova.zip" | sha256sum -c -
+          unzip -q nova.zip
+          mv nova-oracle-*-windows-x86_64 "$NOVA_RELEASE_DIR"
+          "$NOVA_RELEASE_DIR/nova.exe" --version
 
       - name: Checkout nova-duckdb (source; the libraries are built below)
         uses: actions/checkout@v4
@@ -53,37 +61,6 @@ jobs:
           ref: ${{ env.DUCKDB_TAG }}
           path: nova-duckdb
           submodules: recursive
-
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache the nova build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: nova/nova-cli -> target
-          cache-on-failure: true
-
-      - name: Build nova
-        working-directory: nova/nova-cli
-        run: cargo build --release
-
-      - name: Restore Boehm GC
-        id: gc
-        uses: actions/cache/restore@v4
-        with:
-          path: C:/vcpkg/installed/x64-windows-static
-          key: bdwgc-x64-windows-static-v1
-
-      - name: Install Boehm GC
-        if: steps.gc.outputs.cache-hit != 'true'
-        run: vcpkg install bdwgc:x64-windows-static
-
-      - name: Save Boehm GC
-        if: steps.gc.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: C:/vcpkg/installed/x64-windows-static
-          key: bdwgc-x64-windows-static-v1
 
       - name: The DuckDB submodule commit (the cache key)
         id: duck
@@ -116,14 +93,7 @@ jobs:
 
       - name: Build the release binary
         working-directory: pkg
-        env:
-          NOVA_RT_DIR: ${{ github.workspace }}/nova/compiler-codegen/nova_rt
-          NOVA_CG_INCLUDE: ${{ github.workspace }}/nova/compiler-codegen
-          NOVA_STD_PATH: ${{ github.workspace }}/nova/std/src
-          NOVA_GC_LIB_DIR: C:/vcpkg/installed/x64-windows-static/lib
-          NOVA_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-          NOVA_GC_INCLUDE_DIR: C:/vcpkg/installed/x64-windows-static/include
-        run: '"$GITHUB_WORKSPACE/nova/nova-cli/target/release/nova.exe" build --mode release src/claude_limits.nv -o target/claude-limits.exe'
+        run: python scripts/nova_run.py build --mode release src/claude_limits.nv -o target/claude-limits.exe
 
       - name: Smoke of --serve (no network, no real credentials)
         working-directory: pkg

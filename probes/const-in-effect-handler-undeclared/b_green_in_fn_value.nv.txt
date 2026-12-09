@@ -1,0 +1,9 @@
+// B: the constant read inside a function value -- registry 221.1 #1399's seven
+// lines, as they stand in probes/const-in-lambda-undeclared/.
+module main
+
+const K = 7
+
+fn plain(body fn() -> int) -> int => body()
+
+fn main() Io -> () => println("through a function value ${plain(fn() -> int => K)}")

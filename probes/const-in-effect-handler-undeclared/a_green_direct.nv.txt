@@ -1,0 +1,6 @@
+// A: the constant read where it is declared -- nothing between the two.
+module main
+
+const K = 7
+
+fn main() Io -> () => println("direct ${K}")

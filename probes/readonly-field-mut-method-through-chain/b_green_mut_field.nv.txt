@@ -1,0 +1,16 @@
+// B: the same with the field `mut`: the mut-method is allowed and runs.
+module main
+
+type Jar value {
+    mut names []int
+}
+
+export fn Jar mut @put(n int) -> () {
+    @names.push(n)
+}
+
+fn main() Io -> () {
+    mut j = Jar { names: [] }
+    j.put(3)
+    println("len ${j.names.len()}")
+}

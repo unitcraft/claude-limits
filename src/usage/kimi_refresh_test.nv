@@ -7,7 +7,7 @@
 module usage.kimi_refresh_test
 
 import std.fs.{mock_fs, MemFs, write_text, read_text}
-import http.{Http, HttpError}
+import http.{Http, HttpError, HttpConfig}
 import kimi_refresh.{Renewed, renew_kimi, rewritten, form_value, grant_request}
 import claude_limits.accounts.login.{raw_field_str, raw_field_int}
 
@@ -37,11 +37,13 @@ fn attempt(mut fs MemFs, mut w Wire, start str, reply str, racer str) -> Renewed
     with Fs = mock_fs(fs) {
         ro _w = write_text(P.to_path(), start)
         with Http = effect Http {
-            send(host, port, secure, request) -> Result[str, HttpError] {
+            send(host, port, secure, request []u8, config HttpConfig) -> Result[[]u8, HttpError] {
+                // http 0.3: the wire is bytes; the fakes below speak text, as the readers do.
+                ro request = request.to_str_lossy()
                 w.calls += 1
                 w.sent = request
                 if racer != "" { ro _r = write_text(P.to_path(), racer) }
-                Ok(reply)
+                Ok(reply.bytes())
             }
         } {
             renew_kimi(P, NOW_S)
